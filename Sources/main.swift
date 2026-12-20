@@ -38,10 +38,61 @@ enum MusicPermission { case unknown, granted, denied, musicClosed }
 
 // MARK: - Lecture et contrôle d'Apple Music
 
+/// Tous les AppleScript vers Musique passent par une file à part :
+/// sur le fil principal, chaque échange figeait l'interface quelques dizaines de millisecondes.
+final class MusicBridge: @unchecked Sendable {
+    static let shared = MusicBridge()
+    let queue = DispatchQueue(label: "halo.music", qos: .userInitiated)
+    private var cache: [String: NSAppleScript] = [:]
+
+    /// À appeler uniquement depuis `queue`.
+    func run(_ source: String, cached: Bool = true) -> (NSAppleEventDescriptor?, NSDictionary?) {
+        let script: NSAppleScript?
+        if cached {
+            if cache[source] == nil { cache[source] = NSAppleScript(source: source) }
+            script = cache[source]
+        } else {
+            script = NSAppleScript(source: source)
+        }
+        var err: NSDictionary?
+        let d = script?.executeAndReturnError(&err)
+        return (d, err)
+    }
+}
+
+struct Box<T>: @unchecked Sendable { let v: T }
+
+/// Pochette prête à afficher, préparée hors du fil principal.
+struct PreparedArt: @unchecked Sendable {
+    let image: NSImage
+    let blurred: NSImage?
+    let palette: [Color]
+}
+
+/// Le temps écoulé change 5 fois par seconde : il vit à part pour que seules
+/// les barres de lecture se redessinent, pas l'encoche ni l'écran verrouillé entiers.
+@MainActor
+final class PlaybackClock: ObservableObject {
+    static let shared = PlaybackClock()
+    @Published var elapsed: Double = 0
+}
+
+/// Résultat d'une lecture de l'état de Musique.
+struct PollResult: Sendable {
+    var errNumber: Int?
+    var errMessage = ""
+    var state = "stopped"
+    var complete = false
+    var id = "", title = "", artist = "", album = ""
+    var duration = 0.0, position = 0.0
+    var favorited = false
+    var at = Date()
+}
+
 @MainActor
 final class Player: ObservableObject {
     static let shared = Player()
-    static let defaultPalette: [Color] = [
+    nonisolated static let defaultPalette: [Color] = [
         Color(red: 0.20, green: 0.10, blue: 0.35), Color(red: 0.35, green: 0.12, blue: 0.40), Color(red: 0.10, green: 0.15, blue: 0.40),
         Color(red: 0.30, green: 0.08, blue: 0.30), Color(red: 0.15, green: 0.10, blue: 0.30), Color(red: 0.25, green: 0.15, blue: 0.45),
         Color(red: 0.10, green: 0.08, blue: 0.25), Color(red: 0.28, green: 0.10, blue: 0.35), Color(red: 0.12, green: 0.12, blue: 0.30),
@@ -54,7 +105,7 @@ final class Player: ObservableObject {
     @Published private(set) var palette: [Color] = Player.defaultPalette
     @Published private(set) var lines: [LyricLine] = []
     @Published private(set) var synced = false
-    @Published private(set) var elapsed: Double = 0
+    private(set) var elapsed: Double = 0
     @Published private(set) var currentLine: Int = -1
     @Published private(set) var permission: MusicPermission = .unknown
 
@@ -62,8 +113,9 @@ final class Player: ObservableObject {
     private var baseDate = Date()
     private var tick = 0
     private var ignorePollUntil = Date.distantPast
+    private var polling = false
 
-    private lazy var pollScript = NSAppleScript(source: """
+    nonisolated static let pollSource = """
     tell application "Music"
         set pState to (player state as string)
         if pState is "stopped" then return {pState}
@@ -91,9 +143,9 @@ final class Player: ObservableObject {
         end try
         return {pState, trackID, nm, ar, al, du, pp, fav}
     end tell
-    """)!
+    """
 
-    private lazy var artworkScript = NSAppleScript(source: """
+    nonisolated static let artworkSource = """
     tell application "Music"
         try
             return raw data of artwork 1 of current track
@@ -103,16 +155,16 @@ final class Player: ObservableObject {
         end try
         return ""
     end tell
-    """)!
+    """
 
-    private lazy var localLyricsScript = NSAppleScript(source: """
+    nonisolated static let localLyricsSource = """
     tell application "Music"
         try
             return lyrics of current track
         end try
         return ""
     end tell
-    """)!
+    """
 
     func start() {
         poll()
@@ -152,33 +204,55 @@ final class Player: ObservableObject {
 
     func poll() {
         guard musicRunning else { setStopped(); return }
-        guard Date() >= ignorePollUntil else { return }
-        var err: NSDictionary?
-        let d = pollScript.executeAndReturnError(&err)
-        if let err {
-            haloLog("Musique: erreur AppleScript \(err[NSAppleScript.errorNumber] ?? "?") \(err[NSAppleScript.errorMessage] ?? "")")
-            if (err[NSAppleScript.errorNumber] as? Int) == -1743 { permission = .denied }
+        guard Date() >= ignorePollUntil, !polling else { return }
+        polling = true
+        MusicBridge.shared.queue.async {
+            let at = Date()
+            let (d, err) = MusicBridge.shared.run(Player.pollSource)
+            var r = PollResult(at: at)
+            if let err {
+                r.errNumber = (err[NSAppleScript.errorNumber] as? Int) ?? -1
+                r.errMessage = "\(err[NSAppleScript.errorMessage] ?? "")"
+            } else if let d {
+                r.state = d.atIndex(1)?.stringValue ?? "stopped"
+                if d.numberOfItems >= 8 {
+                    r.complete = true
+                    r.id = d.atIndex(2)?.stringValue ?? ""
+                    r.title = d.atIndex(3)?.stringValue ?? ""
+                    r.artist = d.atIndex(4)?.stringValue ?? ""
+                    r.album = d.atIndex(5)?.stringValue ?? ""
+                    r.duration = d.atIndex(6)?.doubleValue ?? 0
+                    r.position = d.atIndex(7)?.doubleValue ?? 0
+                    r.favorited = d.atIndex(8)?.booleanValue ?? false
+                }
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { Player.shared.apply(r) }
+            }
+        }
+    }
+
+    private func apply(_ r: PollResult) {
+        polling = false
+        // Une commande (pause, avance…) est partie pendant la lecture : ce résultat est déjà périmé.
+        guard r.at >= ignorePollUntil else { return }
+        if let n = r.errNumber {
+            haloLog("Musique: erreur AppleScript \(n) \(r.errMessage)")
+            if n == -1743 { permission = .denied }
             return
         }
         if permission != .granted { permission = .granted }
-        let state = d.atIndex(1)?.stringValue ?? "stopped"
-        guard state != "stopped", d.numberOfItems >= 8 else { setStopped(); return }
+        guard r.state != "stopped", r.complete else { setStopped(); return }
 
-        let t = TrackInfo(
-            id: d.atIndex(2)?.stringValue ?? "",
-            title: d.atIndex(3)?.stringValue ?? "",
-            artist: d.atIndex(4)?.stringValue ?? "",
-            album: d.atIndex(5)?.stringValue ?? "",
-            duration: d.atIndex(6)?.doubleValue ?? 0,
-            favorited: d.atIndex(8)?.booleanValue ?? false
-        )
-        let playing = state == "playing"
+        let t = TrackInfo(id: r.id, title: r.title, artist: r.artist, album: r.album,
+                          duration: r.duration, favorited: r.favorited)
+        let playing = r.state == "playing"
         if isPlaying != playing { isPlaying = playing }
-        basePos = d.atIndex(7)?.doubleValue ?? 0
-        baseDate = Date()
+        basePos = r.position
+        baseDate = r.at
 
         if track?.id != t.id {
-            haloLog("Musique: morceau \(t.title) — \(t.artist) [\(state)]")
+            haloLog("Musique: morceau \(t.title) — \(t.artist) [\(r.state)]")
             track = t
             trackChanged(t)
         } else if track != t {
@@ -202,6 +276,7 @@ final class Player: ObservableObject {
         guard let t = track else { return }
         let pos = isPlaying ? basePos + Date().timeIntervalSince(baseDate) : basePos
         elapsed = max(0, t.duration > 0 ? min(pos, t.duration) : pos)
+        PlaybackClock.shared.elapsed = elapsed
 
         var idx = -1
         if synced {
@@ -215,9 +290,9 @@ final class Player: ObservableObject {
 
     // MARK: Commandes
 
-    private func run(_ command: String) {
-        var e: NSDictionary?
-        NSAppleScript(source: "tell application \"Music\"\n\(command)\nend tell")?.executeAndReturnError(&e)
+    private func run(_ command: String, cached: Bool = true) {
+        let source = "tell application \"Music\"\n\(command)\nend tell"
+        MusicBridge.shared.queue.async { _ = MusicBridge.shared.run(source, cached: cached) }
     }
 
     func togglePlay() {
@@ -228,16 +303,16 @@ final class Player: ObservableObject {
         run("playpause")
     }
 
-    func next() { run("next track"); poll() }
+    func next() { run("next track"); polling = false; poll() }
 
-    func previous() { run("previous track"); poll() }
+    func previous() { run("previous track"); polling = false; poll() }
 
     func seek(to seconds: Double) {
         basePos = seconds
         baseDate = Date()
         ignorePollUntil = Date().addingTimeInterval(0.6)
         updateTime()
-        run("set player position to \(String(format: "%.2f", seconds))")
+        run("set player position to \(String(format: "%.2f", seconds))", cached: false)
     }
 
     func toggleFavorite() {
@@ -265,9 +340,23 @@ final class Player: ObservableObject {
     // MARK: Pochette et paroles
 
     private func setArtwork(_ img: NSImage?) {
-        artwork = img
-        blurredArtwork = img.flatMap(Self.blur)
-        palette = img.map(Self.palette(from:)) ?? Player.defaultPalette
+        if let img { applyArtwork(Self.prepare(img)) } else { clearArtwork() }
+    }
+
+    private func applyArtwork(_ a: PreparedArt) {
+        artwork = a.image
+        blurredArtwork = a.blurred
+        palette = a.palette
+    }
+
+    private func clearArtwork() {
+        artwork = nil
+        blurredArtwork = nil
+        palette = Player.defaultPalette
+    }
+
+    nonisolated static func prepare(_ img: NSImage) -> PreparedArt {
+        PreparedArt(image: img, blurred: blur(img), palette: palette(from: img))
     }
 
     private func trackChanged(_ t: TrackInfo) {
@@ -275,18 +364,30 @@ final class Player: ObservableObject {
         synced = false
         currentLine = -1
 
-        var err: NSDictionary?
-        let d = artworkScript.executeAndReturnError(&err)
-        if err == nil, d.data.count > 100, let img = NSImage(data: d.data) {
-            setArtwork(img)
-        } else {
-            setArtwork(nil)
-            // Les morceaux Apple Music en streaming n'ont souvent pas de pochette accessible :
-            // on la récupère dans le catalogue iTunes.
-            Task {
-                let img = await ArtworkService.fetch(for: t)
-                guard self.track?.id == t.id, let img else { return }
-                self.setArtwork(img)
+        let tid = t.id
+        MusicBridge.shared.queue.async {
+            let (d, err) = MusicBridge.shared.run(Player.artworkSource)
+            var prepared: PreparedArt?
+            if err == nil, let data = d?.data, data.count > 100, let img = NSImage(data: data) {
+                prepared = Player.prepare(img)
+            }
+            let box = Box(v: prepared)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let p = Player.shared
+                    guard p.track?.id == tid else { return }
+                    if let a = box.v { p.applyArtwork(a); return }
+                    p.clearArtwork()
+                    // Les morceaux Apple Music en streaming n'ont souvent pas de pochette accessible :
+                    // on la récupère dans le catalogue iTunes.
+                    Task {
+                        guard let img = await ArtworkService.fetch(for: t) else { return }
+                        let src = Box(v: img)
+                        let a = await Task.detached { Box(v: Player.prepare(src.v)) }.value
+                        guard Player.shared.track?.id == tid else { return }
+                        Player.shared.applyArtwork(a.v)
+                    }
+                }
             }
         }
 
@@ -297,8 +398,12 @@ final class Player: ObservableObject {
                 self.lines = result.lines
                 self.synced = result.synced
             } else {
-                var e: NSDictionary?
-                let local = self.localLyricsScript.executeAndReturnError(&e).stringValue ?? ""
+                let local: String = await withCheckedContinuation { c in
+                    MusicBridge.shared.queue.async {
+                        c.resume(returning: MusicBridge.shared.run(Player.localLyricsSource).0?.stringValue ?? "")
+                    }
+                }
+                guard self.track?.id == t.id else { return }
                 if !local.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.lines = LyricsService.plainLines(local)
                     self.synced = false
@@ -308,11 +413,11 @@ final class Player: ObservableObject {
         }
     }
 
-    private static func cgImage(_ img: NSImage) -> CGImage? {
+    nonisolated private static func cgImage(_ img: NSImage) -> CGImage? {
         img.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
 
-    static func blur(_ img: NSImage) -> NSImage? {
+    nonisolated static func blur(_ img: NSImage) -> NSImage? {
         guard let cg = cgImage(img) else { return nil }
         let ci = CIImage(cgImage: cg)
         let scale = 120.0 / max(ci.extent.width, 1)
@@ -325,7 +430,7 @@ final class Player: ObservableObject {
         return NSImage(cgImage: out, size: NSSize(width: out.width, height: out.height))
     }
 
-    static func palette(from img: NSImage) -> [Color] {
+    nonisolated static func palette(from img: NSImage) -> [Color] {
         guard let cg = cgImage(img) else { return defaultPalette }
         let w = 3, h = 3
         var data = [UInt8](repeating: 0, count: w * h * 4)
@@ -481,7 +586,7 @@ struct AnimatedBackground: View {
     var paused = false
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: paused)) { ctx in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
             GeometryReader { g in
                 let side = hypot(g.size.width, g.size.height) * 1.45
@@ -709,7 +814,7 @@ struct ControlsCard: View {
             }
             .frame(height: 54)
 
-            Scrubber(elapsed: player.elapsed, duration: track.duration) { player.seek(to: $0) }
+            LiveScrubber(duration: track.duration) { player.seek(to: $0) }
 
             HStack(spacing: 0) {
                 IconButton(name: track.favorited ? "star.fill" : "star", size: 17) { player.toggleFavorite() }
@@ -781,6 +886,17 @@ struct Equalizer: View {
             }
             .frame(width: 20, height: 16)
         }
+    }
+}
+
+/// Barre de lecture branchée sur l'horloge : elle seule se redessine quand le temps avance.
+struct LiveScrubber: View {
+    @ObservedObject private var clock = PlaybackClock.shared
+    let duration: Double
+    let onSeek: (Double) -> Void
+
+    var body: some View {
+        Scrubber(elapsed: clock.elapsed, duration: duration, onSeek: onSeek)
     }
 }
 

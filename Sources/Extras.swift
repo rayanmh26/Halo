@@ -396,11 +396,12 @@ struct NotchRootView: View {
         let size = open ? contentSize : compactSize
         let topR: CGFloat = open ? 14 : (hasWings ? 7 : 0)
 
+        let shape = NotchShape(topR: topR, bottomR: open ? 28 : 11)
+
+        // Une seule forme noire qui grandit ; le contenu vit dedans et se dévoile avec elle
+        // (avant, il rétrécissait à part et débordait pendant l'animation).
         ZStack(alignment: .top) {
-            NotchShape(topR: topR, bottomR: open ? 28 : 11)
-                .fill(.black)
-                .frame(width: size.width + 2 * topR, height: size.height)
-                .shadow(color: .black.opacity(open ? 0.35 : 0), radius: 18, y: 8)
+            Color.black
 
             HStack(spacing: 0) {
                 wing(leftWing).frame(width: Self.wingW, height: ui.notchH)
@@ -410,18 +411,24 @@ struct NotchRootView: View {
             .frame(width: compactSize.width)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { ui.compactW = $0 }
             .opacity(open ? 0 : 1)
+            .blur(radius: open ? 4 : 0)
+            .animation(.easeOut(duration: open ? 0.12 : 0.25).delay(open ? 0 : 0.12), value: open)
 
             expandedContent
                 .frame(width: Self.width)
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { contentSize = $0; ui.contentSize = $0 }
                 .opacity(open ? 1 : 0)
-                .scaleEffect(open ? 1 : 0.85, anchor: .top)
+                .blur(radius: open ? 0 : 6)
+                .animation(.easeOut(duration: open ? 0.28 : 0.12).delay(open ? 0.07 : 0), value: open)
                 .allowsHitTesting(open)
                 .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { handleDrop($0) }
         }
+        .frame(width: size.width + 2 * topR, height: size.height, alignment: .top)
+        .clipShape(shape)
+        .contentShape(shape)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(.spring(response: 0.38, dampingFraction: 0.82), value: open)
+        .animation(.spring(response: 0.42, dampingFraction: 0.8), value: open)
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: contentSize)
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: hasWings)
     }
@@ -511,7 +518,7 @@ struct NotchRootView: View {
                 Spacer(minLength: 6)
                 Equalizer(playing: player.isPlaying)
             }
-            Scrubber(elapsed: player.elapsed, duration: t.duration) { player.seek(to: $0) }
+            LiveScrubber(duration: t.duration) { player.seek(to: $0) }
             HStack(spacing: 20) {
                 IconButton(name: t.favorited ? "star.fill" : "star", size: 14) { player.toggleFavorite() }
                 IconButton(name: "backward.fill", size: 17) { player.previous() }
@@ -1071,7 +1078,7 @@ struct SettingsView: View {
                         Spacer()
                         Equalizer(playing: player.isPlaying)
                     }
-                    Scrubber(elapsed: player.elapsed, duration: t.duration) { player.seek(to: $0) }
+                    LiveScrubber(duration: t.duration) { player.seek(to: $0) }
                     HStack {
                         IconButton(name: t.favorited ? "star.fill" : "star", size: 15) { player.toggleFavorite() }
                         Spacer()
