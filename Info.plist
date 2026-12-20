@@ -23,7 +23,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Halo lit le morceau en cours, la pochette et la position de lecture dans Musique pour afficher les paroles.</string>
+	<string>Halo lit le morceau en cours, la pochette et la position de lecture dans Musique ou Spotify pour les afficher et les piloter.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Halo affiche tes prochains rendez-vous dans l’encoche.</string>
 	<key>NSHighResolutionCapable</key>

@@ -521,6 +521,7 @@ struct NotchRootView: View {
             LiveScrubber(duration: t.duration) { player.seek(to: $0) }
             HStack(spacing: 20) {
                 IconButton(name: t.favorited ? "star.fill" : "star", size: 14) { player.toggleFavorite() }
+                    .opacity(player.canFavorite ? 1 : 0).allowsHitTesting(player.canFavorite)
                 IconButton(name: "backward.fill", size: 17) { player.previous() }
                 IconButton(name: player.isPlaying ? "pause.fill" : "play.fill", size: 22) { player.togglePlay() }
                 IconButton(name: "forward.fill", size: 17) { player.next() }
@@ -1012,6 +1013,7 @@ struct SettingsView: View {
     @ObservedObject var gpt = ChatGPTMonitor.shared
     @AppStorage("autoLock") private var autoLock = true
     @AppStorage("keepAwake") private var keepAwake = true
+    @AppStorage("motionArtwork") private var motionArtwork = true
     @AppStorage("delayMinutes") private var delay = 2.0
     @AppStorage("cardOffset") private var cardOffset = 0.0
     @AppStorage("notchEnabled") private var notchEnabled = true
@@ -1081,6 +1083,7 @@ struct SettingsView: View {
                     LiveScrubber(duration: t.duration) { player.seek(to: $0) }
                     HStack {
                         IconButton(name: t.favorited ? "star.fill" : "star", size: 15) { player.toggleFavorite() }
+                    .opacity(player.canFavorite ? 1 : 0).allowsHitTesting(player.canFavorite)
                         Spacer()
                         IconButton(name: "backward.fill", size: 18) { player.previous() }
                         Spacer()
@@ -1094,7 +1097,7 @@ struct SettingsView: View {
             } else {
                 HStack {
                     Image(systemName: "music.note").font(.system(size: 20))
-                    Text("Rien en lecture dans Musique").font(.system(size: 14, weight: .medium))
+                    Text("Rien en lecture dans Musique ou Spotify").font(.system(size: 14, weight: .medium))
                     Spacer()
                     Button("Ouvrir Musique") { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Music.app")) }
                         .buttonStyle(.glass)
@@ -1110,6 +1113,7 @@ struct SettingsView: View {
             ChipPicker(selection: $delay, options: [(0.5, "30 s"), (1, "1 min"), (2, "2 min"), (5, "5 min"), (10, "10 min")])
                 .disabled(!autoLock).opacity(autoLock ? 1 : 0.45)
             SettingRow(icon: "sun.max.fill", color: .orange, title: "Écran allumé pendant la musique", isOn: $keepAwake)
+            SettingRow(icon: "play.square.stack.fill", color: .purple, title: "Pochettes animées", isOn: $motionArtwork)
             HStack {
                 Text("Position de la carte").font(.system(size: 13, weight: .medium))
                 Spacer()

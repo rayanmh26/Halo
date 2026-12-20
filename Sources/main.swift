@@ -6,6 +6,7 @@ import AppKit
 import CoreImage
 import IOKit.pwr_mgt
 import ServiceManagement
+import AVFoundation
 
 // MARK: - Journal (~/Library/Logs/Halo.log)
 
@@ -77,8 +78,19 @@ final class PlaybackClock: ObservableObject {
     @Published var elapsed: Double = 0
 }
 
-/// Résultat d'une lecture de l'état de Musique.
+/// L'app d'où vient la musique.
+enum MusicSource: String, Sendable {
+    case music, spotify
+    var bundleID: String { self == .music ? "com.apple.Music" : "com.spotify.client" }
+    var appName: String { self == .music ? "Music" : "Spotify" }
+    var label: String { self == .music ? "Musique" : "Spotify" }
+    var isRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty }
+}
+
+/// Résultat d'une lecture de l'état de Musique ou de Spotify.
 struct PollResult: Sendable {
+    var source: MusicSource = .music
+    var artworkURL = ""
     var errNumber: Int?
     var errMessage = ""
     var state = "stopped"
@@ -108,6 +120,12 @@ final class Player: ObservableObject {
     private(set) var elapsed: Double = 0
     @Published private(set) var currentLine: Int = -1
     @Published private(set) var permission: MusicPermission = .unknown
+    @Published private(set) var source: MusicSource = .music
+    /// Vidéo de la pochette animée de l'album (Apple Music), quand il en a une.
+    @Published private(set) var motionURL: URL?
+    private var motionCache: [String: URL?] = [:]
+    private var artworkURL = ""
+    var canFavorite: Bool { source == .music }
 
     private var basePos = 0.0
     private var baseDate = Date()
@@ -142,6 +160,32 @@ final class Player: ObservableObject {
             set pp to player position
         end try
         return {pState, trackID, nm, ar, al, du, pp, fav}
+    end tell
+    """
+
+    nonisolated static let spotifySource = """
+    tell application "Spotify"
+        set pState to (player state as string)
+        if pState is "stopped" then return {pState}
+        try
+            set t to current track
+            set trackID to id of t
+            set nm to name of t
+            set ar to artist of t
+            set al to album of t
+            set du to (duration of t) / 1000
+        on error
+            return {pState}
+        end try
+        set aw to ""
+        try
+            set aw to artwork url of t
+        end try
+        set pp to 0
+        try
+            set pp to player position
+        end try
+        return {pState, trackID, nm, ar, al, du, pp, false, aw}
     end tell
     """
 
@@ -203,33 +247,54 @@ final class Player: ObservableObject {
     }
 
     func poll() {
-        guard musicRunning else { setStopped(); return }
+        // On ne parle qu'aux apps ouvertes : un script vers une app absente ferait apparaître
+        // une fenêtre « Où se trouve Spotify ? ».
+        let sources = [MusicSource.music, .spotify].filter(\.isRunning)
+        guard !sources.isEmpty else { setStopped(); return }
         guard Date() >= ignorePollUntil, !polling else { return }
         polling = true
+        let current = source
         MusicBridge.shared.queue.async {
-            let at = Date()
-            let (d, err) = MusicBridge.shared.run(Player.pollSource)
-            var r = PollResult(at: at)
-            if let err {
-                r.errNumber = (err[NSAppleScript.errorNumber] as? Int) ?? -1
-                r.errMessage = "\(err[NSAppleScript.errorMessage] ?? "")"
-            } else if let d {
-                r.state = d.atIndex(1)?.stringValue ?? "stopped"
-                if d.numberOfItems >= 8 {
-                    r.complete = true
-                    r.id = d.atIndex(2)?.stringValue ?? ""
-                    r.title = d.atIndex(3)?.stringValue ?? ""
-                    r.artist = d.atIndex(4)?.stringValue ?? ""
-                    r.album = d.atIndex(5)?.stringValue ?? ""
-                    r.duration = d.atIndex(6)?.doubleValue ?? 0
-                    r.position = d.atIndex(7)?.doubleValue ?? 0
-                    r.favorited = d.atIndex(8)?.booleanValue ?? false
-                }
-            }
+            let results = sources.map { Player.read($0) }
+            let r = Player.choose(results, current: current)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { Player.shared.apply(r) }
             }
         }
+    }
+
+    /// Lit l'état d'une app (à appeler depuis la file de MusicBridge).
+    nonisolated static func read(_ src: MusicSource) -> PollResult {
+        let at = Date()
+        let (d, err) = MusicBridge.shared.run(src == .music ? pollSource : spotifySource)
+        var r = PollResult(source: src, at: at)
+        if let err {
+            r.errNumber = (err[NSAppleScript.errorNumber] as? Int) ?? -1
+            r.errMessage = "\(err[NSAppleScript.errorMessage] ?? "")"
+        } else if let d {
+            r.state = d.atIndex(1)?.stringValue ?? "stopped"
+            if d.numberOfItems >= 8 {
+                r.complete = true
+                r.id = d.atIndex(2)?.stringValue ?? ""
+                r.title = d.atIndex(3)?.stringValue ?? ""
+                r.artist = d.atIndex(4)?.stringValue ?? ""
+                r.album = d.atIndex(5)?.stringValue ?? ""
+                r.duration = d.atIndex(6)?.doubleValue ?? 0
+                r.position = d.atIndex(7)?.doubleValue ?? 0
+                r.favorited = d.atIndex(8)?.booleanValue ?? false
+                if d.numberOfItems >= 9 { r.artworkURL = d.atIndex(9)?.stringValue ?? "" }
+            }
+        }
+        return r
+    }
+
+    /// Si les deux apps sont ouvertes : celle qui joue gagne ; à égalité, on garde la source actuelle.
+    nonisolated static func choose(_ results: [PollResult], current: MusicSource) -> PollResult {
+        let ok = results.filter { $0.errNumber == nil && $0.complete && $0.state != "stopped" }
+        let playing = ok.filter { $0.state == "playing" }
+        if let r = playing.first(where: { $0.source == current }) ?? playing.first { return r }
+        if let r = ok.first(where: { $0.source == current }) ?? ok.first { return r }
+        return results.first(where: { $0.source == current }) ?? results[0]
     }
 
     private func apply(_ r: PollResult) {
@@ -237,7 +302,7 @@ final class Player: ObservableObject {
         // Une commande (pause, avance…) est partie pendant la lecture : ce résultat est déjà périmé.
         guard r.at >= ignorePollUntil else { return }
         if let n = r.errNumber {
-            haloLog("Musique: erreur AppleScript \(n) \(r.errMessage)")
+            haloLog("\(r.source.label): erreur AppleScript \(n) \(r.errMessage)")
             if n == -1743 { permission = .denied }
             return
         }
@@ -246,13 +311,15 @@ final class Player: ObservableObject {
 
         let t = TrackInfo(id: r.id, title: r.title, artist: r.artist, album: r.album,
                           duration: r.duration, favorited: r.favorited)
+        if source != r.source { source = r.source }
+        artworkURL = r.artworkURL
         let playing = r.state == "playing"
         if isPlaying != playing { isPlaying = playing }
         basePos = r.position
         baseDate = r.at
 
         if track?.id != t.id {
-            haloLog("Musique: morceau \(t.title) — \(t.artist) [\(r.state)]")
+            haloLog("\(r.source.label): morceau \(t.title) — \(t.artist) [\(r.state)]")
             track = t
             trackChanged(t)
         } else if track != t {
@@ -265,6 +332,7 @@ final class Player: ObservableObject {
         if isPlaying { isPlaying = false }
         if track != nil {
             track = nil
+            motionURL = nil
             lines = []
             artwork = nil
             blurredArtwork = nil
@@ -291,8 +359,8 @@ final class Player: ObservableObject {
     // MARK: Commandes
 
     private func run(_ command: String, cached: Bool = true) {
-        let source = "tell application \"Music\"\n\(command)\nend tell"
-        MusicBridge.shared.queue.async { _ = MusicBridge.shared.run(source, cached: cached) }
+        let script = "tell application \"\(source.appName)\"\n\(command)\nend tell"
+        MusicBridge.shared.queue.async { _ = MusicBridge.shared.run(script, cached: cached) }
     }
 
     func togglePlay() {
@@ -316,7 +384,7 @@ final class Player: ObservableObject {
     }
 
     func toggleFavorite() {
-        guard var t = track else { return }
+        guard canFavorite, var t = track else { return }
         t.favorited.toggle()
         track = t
         ignorePollUntil = Date().addingTimeInterval(0.6)
@@ -355,6 +423,21 @@ final class Player: ObservableObject {
         palette = Player.defaultPalette
     }
 
+    /// Cherche la pochette animée de l'album (une fois par album, gardée en mémoire).
+    private func loadMotion(for t: TrackInfo) {
+        motionURL = nil
+        guard Pref.bool("motionArtwork"), !t.album.isEmpty else { return }
+        let key = (t.artist + "|" + t.album).lowercased()
+        if let cached = motionCache[key] { motionURL = cached; return }
+        Task {
+            let url = await MotionArtService.fetch(artist: t.artist, album: t.album)
+            self.motionCache[key] = url
+            if url != nil { haloLog("Pochette animée trouvée : \(t.album)") }
+            guard self.track?.id == t.id else { return }
+            self.motionURL = url
+        }
+    }
+
     nonisolated static func prepare(_ img: NSImage) -> PreparedArt {
         PreparedArt(image: img, blurred: blur(img), palette: palette(from: img))
     }
@@ -365,6 +448,21 @@ final class Player: ObservableObject {
         currentLine = -1
 
         let tid = t.id
+        loadMotion(for: t)
+        if source == .spotify {
+            clearArtwork()
+            let url = URL(string: artworkURL)
+            Task {
+                var img: NSImage?
+                if let url, let (data, _) = try? await URLSession.shared.data(from: url) { img = NSImage(data: data) }
+                if img == nil { img = await ArtworkService.fetch(for: t) }
+                guard let img else { return }
+                let src = Box(v: img)
+                let a = await Task.detached { Box(v: Player.prepare(src.v)) }.value
+                guard Player.shared.track?.id == tid else { return }
+                Player.shared.applyArtwork(a.v)
+            }
+        } else {
         MusicBridge.shared.queue.async {
             let (d, err) = MusicBridge.shared.run(Player.artworkSource)
             var prepared: PreparedArt?
@@ -390,6 +488,7 @@ final class Player: ObservableObject {
                 }
             }
         }
+        }
 
         Task {
             let result = await LyricsService.fetch(for: t)
@@ -397,7 +496,7 @@ final class Player: ObservableObject {
             if let result {
                 self.lines = result.lines
                 self.synced = result.synced
-            } else {
+            } else if self.source == .music {
                 let local: String = await withCheckedContinuation { c in
                     MusicBridge.shared.queue.async {
                         c.resume(returning: MusicBridge.shared.run(Player.localLyricsSource).0?.stringValue ?? "")
@@ -469,6 +568,132 @@ enum ArtworkService {
               let url = URL(string: small.replacingOccurrences(of: "100x100bb", with: "1000x1000bb")),
               let (img, _) = try? await URLSession.shared.data(from: url) else { return nil }
         return NSImage(data: img)
+    }
+}
+
+// MARK: - Pochettes animées (page publique de l'album sur music.apple.com)
+
+enum MotionArtService {
+    private struct Response: Decodable { let results: [Item] }
+    private struct Item: Decodable {
+        let collectionName: String?
+        let artistName: String?
+        let collectionViewUrl: String?
+    }
+
+    static func fetch(artist: String, album: String) async -> URL? {
+        var c = URLComponents(string: "https://itunes.apple.com/search")!
+        let country = Locale.current.region?.identifier.lowercased() ?? "us"
+        c.queryItems = [.init(name: "term", value: "\(artist) \(clean(album))"),
+                        .init(name: "entity", value: "album"), .init(name: "limit", value: "8"),
+                        .init(name: "country", value: country)]
+        guard let (data, _) = try? await URLSession.shared.data(from: c.url!),
+              let r = try? JSONDecoder().decode(Response.self, from: data) else { return nil }
+        let want = norm(clean(album))
+        guard let item = r.results.first(where: { norm(clean($0.collectionName ?? "")) == want })
+                ?? r.results.first(where: { norm($0.collectionName ?? "").contains(want) }),
+              let page = item.collectionViewUrl.flatMap({ URL(string: $0.components(separatedBy: "?")[0]) })
+        else { return nil }
+
+        var req = URLRequest(url: page)
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
+        guard let (html, _) = try? await URLSession.shared.data(for: req),
+              let text = String(data: html, encoding: .utf8)?.replacingOccurrences(of: "\\u002F", with: "/"),
+              let start = text.range(of: "\"motionDetailSquare\"") else { return nil }
+        let tail = text[start.upperBound...].prefix(4000)
+        guard let m = tail.range(of: #"https://mvod\.itunes\.apple\.com/[^"\\ ]+?\.m3u8"#, options: .regularExpression)
+        else { return nil }
+        return URL(string: String(tail[m]))
+    }
+
+    /// « Album - Single », « Album (Deluxe) »… → « Album ».
+    private static func clean(_ s: String) -> String {
+        var r = s
+        for suffix in [" - Single", " - EP"] where r.hasSuffix(suffix) { r.removeLast(suffix.count) }
+        return r
+    }
+
+    private static func norm(_ s: String) -> String {
+        s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .filter { $0.isLetter || $0.isNumber }
+    }
+}
+
+/// Vidéo de pochette animée : muette, en boucle, apparaît en fondu quand la première image est prête.
+struct MotionArt: NSViewRepresentable {
+    let url: URL
+    func makeNSView(context: Context) -> MotionArtView { let v = MotionArtView(); v.load(url); return v }
+    func updateNSView(_ v: MotionArtView, context: Context) { v.load(url) }
+    static func dismantleNSView(_ v: MotionArtView, coordinator: ()) { v.stop() }
+}
+
+final class MotionArtView: NSView {
+    private let playerLayer = AVPlayerLayer()
+    private var player: AVPlayer?
+    private var url: URL?
+    private var endObserver: Any?
+    private var readyObserver: NSKeyValueObservation?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer = CALayer()
+        playerLayer.videoGravity = .resizeAspectFill
+        playerLayer.opacity = 0
+        layer?.addSublayer(playerLayer)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        playerLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    func load(_ u: URL) {
+        guard u != url else { return }
+        stop()
+        url = u
+        let item = AVPlayerItem(url: u)
+        item.preferredPeakBitRate = 4_000_000
+        let p = AVPlayer(playerItem: item)
+        p.isMuted = true
+        p.actionAtItemEnd = .none
+        p.preventsDisplaySleepDuringVideoPlayback = false
+        endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak p] _ in
+            p?.seek(to: .zero)
+            p?.play()
+        }
+        let layer = playerLayer
+        readyObserver = playerLayer.observe(\.isReadyForDisplay, options: [.new]) { l, _ in
+            guard l.isReadyForDisplay else { return }
+            DispatchQueue.main.async {
+                let a = CABasicAnimation(keyPath: "opacity")
+                a.fromValue = 0
+                a.toValue = 1
+                a.duration = 0.6
+                layer.add(a, forKey: "fade")
+                layer.opacity = 1
+            }
+        }
+        playerLayer.player = p
+        player = p
+        p.play()
+    }
+
+    func stop() {
+        player?.pause()
+        playerLayer.player = nil
+        player = nil
+        if let e = endObserver { NotificationCenter.default.removeObserver(e) }
+        endObserver = nil
+        readyObserver = nil
+        playerLayer.opacity = 0
+        url = nil
     }
 }
 
@@ -703,7 +928,7 @@ struct LockRootView: View {
                         }
                         .position(cardC)
 
-                    ArtView(image: player.artwork, size: artSize, expanded: expanded, playing: player.isPlaying)
+                    ArtView(image: player.artwork, size: artSize, expanded: expanded, playing: player.isPlaying, motion: player.motionURL)
                         .position(artC)
                         .onTapGesture { ui.mode = expanded ? .compact : .art }
                 }
@@ -761,10 +986,15 @@ struct ArtView: View {
     let size: CGFloat
     let expanded: Bool
     let playing: Bool
+    var motion: URL? = nil
 
     var body: some View {
         ArtImage(image: image)
             .frame(width: size, height: size)
+            .overlay {
+                // La pochette animée ne tourne que sur la pochette en grand.
+                if expanded, let motion { MotionArt(url: motion).transition(.opacity) }
+            }
             .clipShape(RoundedRectangle(cornerRadius: expanded ? size * 0.04 : 9, style: .continuous))
             .shadow(color: .black.opacity(expanded ? 0.3 : 0.2), radius: expanded ? 30 : 4, y: expanded ? 16 : 2)
             .scaleEffect(expanded && !playing ? 0.9 : 1)
@@ -818,6 +1048,7 @@ struct ControlsCard: View {
 
             HStack(spacing: 0) {
                 IconButton(name: track.favorited ? "star.fill" : "star", size: 17) { player.toggleFavorite() }
+                    .opacity(player.canFavorite ? 1 : 0).allowsHitTesting(player.canFavorite)
                 Spacer()
                 IconButton(name: "backward.fill", size: 19) { player.previous() }
                 Spacer()
@@ -1332,6 +1563,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             if let i = CommandLine.arguments.firstIndex(of: "--render"), i + 2 < CommandLine.arguments.count {
                 DebugRender.run(output: CommandLine.arguments[i + 1], mode: CommandLine.arguments[i + 2])
+                return
+            }
+            if let i = CommandLine.arguments.firstIndex(of: "--motion"), i + 2 < CommandLine.arguments.count {
+                let artist = CommandLine.arguments[i + 1], album = CommandLine.arguments[i + 2]
+                Task {
+                    let url = await MotionArtService.fetch(artist: artist, album: album)
+                    print(url?.absoluteString ?? "aucune")
+                    exit(0)
+                }
                 return
             }
             haloLog("--- Halo démarre")
