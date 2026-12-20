@@ -1,0 +1,17 @@
+name: 💡 Proposer une idée
+description: Une fonction que tu aimerais voir dans Halo.
+title: "Idée : "
+labels: ["idée"]
+body:
+  - type: textarea
+    id: idee
+    attributes:
+      label: Ton idée
+      description: Décris ce que tu aimerais, et à quoi ça te servirait.
+    validations:
+      required: true
+  - type: dropdown
+    id: ou
+    attributes:
+      label: Où ?
+      options: ["Écran verrouillé", "Encoche", "Réglages", "Autre"]

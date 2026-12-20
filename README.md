@@ -14,6 +14,11 @@
   &nbsp;·&nbsp; macOS 26 ou plus récent · puces Apple et Intel
 </p>
 
+<p align="center">
+  🌐 <a href="https://rayanmh26.github.io/Halo/">Site de Halo</a>
+  &nbsp;·&nbsp; 💬 <a href="https://github.com/rayanmh26/Halo/issues/new/choose">Donner mon avis / signaler un bug</a>
+</p>
+
 <p align="center"><a href="#english">English below</a></p>
 
 ---
@@ -46,6 +51,8 @@
 - **Claude Code** : un astérisque orange quand Claude travaille, une coche quand il a fini (via les *hooks* de Claude Code, voir plus bas).
 - **ChatGPT** *(expérimental)* : une étoile quand l'app ChatGPT répond, détectée grâce à l'accès Accessibilité.
 - **Téléchargements** : progression des fichiers en cours (Safari, Chrome, Arc, Firefox).
+- **Volume et silence** : quand tu changes le son, une bulle s'affiche un instant dans l'encoche, comme sur iPhone.
+- **Mode Concentration** : « Ne pas déranger » (ou un autre mode) activé ou coupé s'affiche dans l'encoche (accès Accessibilité nécessaire).
 - **Minuteur**, **calendrier** (prochains rendez-vous), **étagère** : glisse un fichier sur l'encoche pour le garder sous la main ou l'envoyer par **AirDrop**.
 
 ### Réglages

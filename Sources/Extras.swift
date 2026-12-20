@@ -357,6 +357,7 @@ struct NotchRootView: View {
     @ObservedObject var timer = TimerModel.shared
     @ObservedObject var shelf = ShelfModel.shared
     @ObservedObject var ui = NotchUI.shared
+    @ObservedObject var hud = NotchHUD.shared
     @State private var contentSize = CGSize(width: 620, height: 200)
     @State private var dropTargeted = false
     @AppStorage("notchMusic") private var showMusic = true
@@ -375,12 +376,14 @@ struct NotchRootView: View {
     private var timerOn: Bool { showTimer && (timer.isActive || timer.justFinished) }
     private var dlOn: Bool { dl.item != nil }
 
-    enum Wing { case none, claude, gpt, art, spinArt, eq, timer, download }
+    enum Wing { case none, claude, gpt, art, spinArt, eq, timer, download, hudLeft, hudRight }
 
     private var leftWing: Wing {
-        claudeOn ? .claude : gptOn ? .gpt : dlOn ? .download : music != nil ? .art : .none
+        if hud.current != nil { return .hudLeft }
+        return claudeOn ? .claude : gptOn ? .gpt : dlOn ? .download : music != nil ? .art : .none
     }
     private var rightWing: Wing {
+        if hud.current != nil { return .hudRight }
         if timerOn { return .timer }
         if dlOn && leftWing != .download { return .download }
         if music != nil { return leftWing == .art ? .eq : .spinArt }
@@ -388,7 +391,10 @@ struct NotchRootView: View {
     }
     private var hasWings: Bool { leftWing != .none || rightWing != .none }
     private var compactSize: CGSize {
-        CGSize(width: ui.notchW + (hasWings ? 2 * Self.wingW : 0), height: ui.notchH)
+        CGSize(width: ui.notchW + (hasWings ? 2 * wingWidth : 0), height: ui.notchH)
+    }
+    /// Les bulles (volume, Concentration) élargissent les ailes, comme la Dynamic Island.
+    private var wingWidth: CGFloat { hud.current != nil ? 112 : Self.wingW
     }
 
     var body: some View {
@@ -404,9 +410,9 @@ struct NotchRootView: View {
             Color.black
 
             HStack(spacing: 0) {
-                wing(leftWing).frame(width: Self.wingW, height: ui.notchH)
+                wing(leftWing).frame(width: wingWidth, height: ui.notchH)
                 Spacer(minLength: 0)
-                wing(rightWing).frame(width: Self.wingW, height: ui.notchH)
+                wing(rightWing).frame(width: wingWidth, height: ui.notchH)
             }
             .frame(width: compactSize.width)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { ui.compactW = $0 }
@@ -431,6 +437,7 @@ struct NotchRootView: View {
         .animation(.spring(response: 0.42, dampingFraction: 0.8), value: open)
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: contentSize)
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: hasWings)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: hud.current != nil)
     }
 
     // MARK: Ailes (encoche réduite)
@@ -457,6 +464,10 @@ struct NotchRootView: View {
         case .download:
             DownloadRing(progress: dl.item?.progress, finished: dl.item?.finished ?? false)
                 .frame(width: 18, height: 18)
+        case .hudLeft:
+            if let k = hud.current { HUDLeft(kind: k) }
+        case .hudRight:
+            if let k = hud.current { HUDRight(kind: k) }
         }
     }
 
@@ -1014,6 +1025,8 @@ struct SettingsView: View {
     @AppStorage("autoLock") private var autoLock = true
     @AppStorage("keepAwake") private var keepAwake = true
     @AppStorage("motionArtwork") private var motionArtwork = true
+    @AppStorage("notchVolume") private var notchVolume = true
+    @AppStorage("notchFocus") private var notchFocus = true
     @AppStorage("delayMinutes") private var delay = 2.0
     @AppStorage("cardOffset") private var cardOffset = 0.0
     @AppStorage("notchEnabled") private var notchEnabled = true
@@ -1136,6 +1149,8 @@ struct SettingsView: View {
                 .onChange(of: notchEnabled) { _, _ in NotchController.shared.layout() }
             Group {
                 SettingRow(icon: "music.note", color: .pink, title: "Musique", isOn: $notchMusic)
+                SettingRow(icon: "speaker.wave.2.fill", color: .gray, title: "Volume et silence", isOn: $notchVolume)
+                SettingRow(icon: "moon.fill", color: .indigo, title: "Mode Concentration", subtitle: "Quand un mode est activé (accès Accessibilité)", isOn: $notchFocus)
                 SettingRow(icon: "asterisk", color: NotchRootView.claudeOrange, title: "Claude", subtitle: "Quand Claude travaille ou a fini", isOn: $notchClaude)
                 SettingRow(icon: "sparkle", color: .teal, title: "ChatGPT", subtitle: "Quand ChatGPT répond (accès Accessibilité)", isOn: $notchChatGPT)
                     .onChange(of: notchChatGPT) { _, on in if on && !gpt.trusted { gpt.requestTrust() } }
@@ -1170,6 +1185,21 @@ struct SettingsView: View {
                     launchAtLogin = SMAppService.mainApp.status == .enabled
                 }))
             VersionRow()
+            HStack(spacing: 8) {
+                Button {
+                    NSWorkspace.shared.open(URL(string: "https://rayanmh26.github.io/Halo/#don")!)
+                } label: {
+                    Label("Faire un don", systemImage: "heart.fill").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .tint(.pink)
+                Button {
+                    NSWorkspace.shared.open(URL(string: "https://rayanmh26.github.io/Halo/#avis")!)
+                } label: {
+                    Label("Donner mon avis", systemImage: "bubble.left.and.text.bubble.right.fill").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+            }
             HStack {
                 Spacer()
                 Button("Quitter Halo") { NSApp.terminate(nil) }.buttonStyle(.glass)

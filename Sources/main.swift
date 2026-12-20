@@ -1601,6 +1601,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ClaudeMonitor.shared.start()
             ChatGPTMonitor.shared.start()
             Updater.shared.start()
+            VolumeMonitor.shared.start()
+            FocusMonitor.shared.start()
             DownloadMonitor.shared.start()
             TimerModel.shared.startTicking()
             CalendarModel.shared.start()
@@ -1646,6 +1648,9 @@ enum DebugRender {
             NotchUI.shared.expanded = mode.contains("open")
             if mode.contains("claude") { ClaudeMonitor.shared.debugSet(.working) }
             if mode.contains("timer") { TimerModel.shared.start(minutes: 5) }
+            if mode.contains("volume") { NotchHUD.shared.show(.volume(level: 0.62, muted: false), seconds: 60) }
+            if mode.contains("mute") { NotchHUD.shared.show(.volume(level: 0.62, muted: true), seconds: 60) }
+            if mode.contains("focus") { NotchHUD.shared.show(.focus(name: "Ne pas déranger", on: true), seconds: 60) }
             let v = NSHostingView(rootView: ZStack(alignment: .top) {
                 LinearGradient(colors: [.gray, .white], startPoint: .top, endPoint: .bottom)
                 NotchRootView()

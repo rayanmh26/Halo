@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Halo — ton écran verrouillé et ton encoche, en mieux</title>
+<meta name="description" content="Halo est une app Mac gratuite et open source : lecteur Apple Music et Spotify sur l'écran verrouillé, pochettes animées, paroles synchronisées, et une encoche vraiment utile.">
+<link rel="icon" type="image/png" href="assets/favicon.png">
+<meta property="og:title" content="Halo pour Mac">
+<meta property="og:description" content="Gratuit et open source : ta musique sur l'écran verrouillé et une encoche utile.">
+<meta property="og:image" content="assets/icon.png">
+<style>
+  :root {
+    --bg: #0d0716;
+    --text: #f6f1ff;
+    --muted: rgba(246, 241, 255, 0.68);
+    --line: rgba(255, 255, 255, 0.12);
+    --card: rgba(255, 255, 255, 0.06);
+    --violet: #8c5cff;
+    --pink: #ff5fa0;
+    --grad: linear-gradient(135deg, #8c5cff 0%, #db57db 50%, #ff739e 100%);
+    --radius: 22px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: "";
+    position: fixed; inset: -20%;
+    background:
+      radial-gradient(40% 35% at 20% 15%, rgba(140, 92, 255, 0.35), transparent 70%),
+      radial-gradient(35% 30% at 85% 10%, rgba(255, 95, 160, 0.25), transparent 70%),
+      radial-gradient(45% 40% at 60% 90%, rgba(219, 87, 219, 0.18), transparent 70%);
+    filter: blur(20px);
+    z-index: -1;
+    animation: drift 24s ease-in-out infinite alternate;
+  }
+  @keyframes drift { to { transform: translate(3%, -2%) rotate(4deg); } }
+  @media (prefers-reduced-motion: reduce) { body::before { animation: none; } html { scroll-behavior: auto; } }
+
+  a { color: inherit; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+  /* Barre du haut */
+  nav {
+    position: sticky; top: 0; z-index: 10;
+    backdrop-filter: saturate(160%) blur(18px);
+    -webkit-backdrop-filter: saturate(160%) blur(18px);
+    background: rgba(13, 7, 22, 0.6);
+    border-bottom: 1px solid var(--line);
+  }
+  nav .wrap { display: flex; align-items: center; gap: 24px; height: 60px; }
+  nav .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; text-decoration: none; font-size: 18px; }
+  nav .brand img { width: 30px; height: 30px; }
+  nav .links { display: flex; gap: 22px; margin-left: auto; font-size: 14px; }
+  nav .links a { text-decoration: none; color: var(--muted); }
+  nav .links a:hover { color: var(--text); }
+  @media (max-width: 720px) { nav .links a:not(.keep) { display: none; } }
+
+  /* Boutons */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+    padding: 14px 24px; border-radius: 999px; font-weight: 600; font-size: 16px;
+    text-decoration: none; border: 1px solid var(--line); background: var(--card);
+    transition: transform .15s ease, background .15s ease, box-shadow .15s ease;
+    cursor: pointer; color: var(--text);
+  }
+  .btn:hover { transform: translateY(-1px); background: rgba(255, 255, 255, 0.1); }
+  .btn.primary { background: var(--grad); border: none; box-shadow: 0 10px 30px rgba(219, 87, 219, 0.35); }
+  .btn.primary:hover { box-shadow: 0 14px 40px rgba(219, 87, 219, 0.5); }
+  .btn svg { width: 20px; height: 20px; }
+
+  /* Haut de page */
+  header.hero { text-align: center; padding: 90px 0 40px; }
+  .hero .icon { width: 132px; height: 132px; filter: drop-shadow(0 20px 40px rgba(140, 92, 255, 0.45)); }
+  .hero h1 { font-size: clamp(40px, 7vw, 72px); line-height: 1.04; margin: 24px 0 14px; letter-spacing: -0.02em; }
+  .hero h1 span { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .hero p.lead { font-size: clamp(17px, 2.2vw, 21px); color: var(--muted); max-width: 640px; margin: 0 auto 32px; }
+  .hero .actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .hero .meta { margin-top: 16px; font-size: 13px; color: var(--muted); }
+  .badges { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 22px; }
+  .badge { font-size: 12px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+
+  .shot { margin: 50px auto 0; max-width: 960px; border-radius: 26px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5); }
+  .shot img { display: block; width: 100%; height: auto; }
+
+  section { padding: 80px 0; }
+  section h2 { font-size: clamp(28px, 4vw, 40px); margin: 0 0 12px; letter-spacing: -0.01em; }
+  section .sub { color: var(--muted); font-size: 17px; margin: 0 0 40px; max-width: 640px; }
+
+  /* Fonctions */
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
+  .card h3 { margin: 12px 0 6px; font-size: 18px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  .card .ico { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-size: 20px; }
+
+  .duo { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; margin-top: 18px; }
+  .duo figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .duo img { width: 100%; display: block; }
+  .duo figcaption { padding: 14px 18px; color: var(--muted); font-size: 14px; }
+  .huds { display: grid; gap: 10px; padding: 20px; background: #a4a3a8; }
+  .huds img { border-radius: 0; }
+
+  /* Installation */
+  ol.steps { counter-reset: s; list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; }
+  ol.steps li { counter-increment: s; display: flex; gap: 16px; align-items: flex-start; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 18px 20px; }
+  ol.steps li::before { content: counter(s); flex: none; width: 30px; height: 30px; border-radius: 50%; background: var(--grad); display: grid; place-items: center; font-weight: 700; font-size: 14px; }
+  .note { margin-top: 18px; font-size: 14px; color: var(--muted); }
+  code { background: rgba(255, 255, 255, 0.08); padding: 2px 7px; border-radius: 6px; font-size: 0.92em; }
+
+  /* Dons et avis */
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 28px; padding: 40px; position: relative; overflow: hidden; }
+  .panel.love::after { content: ""; position: absolute; right: -80px; top: -80px; width: 260px; height: 260px; background: var(--grad); filter: blur(80px); opacity: .35; }
+  .panel .actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 24px; position: relative; z-index: 1; }
+  .amounts { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 22px; position: relative; z-index: 1; }
+  .amounts a { text-decoration: none; padding: 10px 18px; border-radius: 14px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); font-weight: 600; }
+  .amounts a:hover { background: rgba(255, 255, 255, 0.12); }
+  .soon { color: var(--muted); font-size: 14px; margin-top: 14px; }
+
+  .fb { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; }
+  .fb a.card { text-decoration: none; transition: transform .15s ease, background .15s ease; }
+  .fb a.card:hover { transform: translateY(-2px); background: rgba(255, 255, 255, 0.09); }
+  .fb .go { margin-top: 14px; font-weight: 600; font-size: 14px; color: #d9c7ff; }
+
+  footer { border-top: 1px solid var(--line); padding: 40px 0 60px; color: var(--muted); font-size: 14px; }
+  footer .wrap { display: flex; gap: 20px; flex-wrap: wrap; justify-content: space-between; }
+  footer a { color: var(--text); }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#"><img src="assets/icon.png" alt="">Halo</a>
+    <div class="links">
+      <a href="#fonctions">Fonctions</a>
+      <a href="#installer">Installer</a>
+      <a href="#don" class="keep">Faire un don</a>
+      <a href="#avis" class="keep">Ton avis</a>
+      <a href="https://github.com/rayanmh26/Halo">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <img class="icon" src="assets/icon.png" alt="Icône de Halo">
+    <h1>Ta musique sur<br><span>l'écran verrouillé</span> du Mac.</h1>
+    <p class="lead">Halo met un lecteur façon iPhone sur ton écran de verrouillage, avec pochettes animées et paroles synchronisées, et transforme l'encoche en petit centre d'activité.</p>
+    <div class="actions">
+      <a class="btn primary" href="https://github.com/rayanmh26/Halo/releases/latest/download/Halo.dmg">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 19h16"/></svg>
+        Télécharger pour Mac
+      </a>
+      <a class="btn" href="https://github.com/rayanmh26/Halo">Voir le code</a>
+    </div>
+    <div class="meta" id="version">macOS 26 ou plus récent · puces Apple et Intel</div>
+    <div class="badges">
+      <span class="badge">Gratuit</span>
+      <span class="badge">Open source (MIT)</span>
+      <span class="badge">Apple Music et Spotify</span>
+      <span class="badge">Mises à jour automatiques</span>
+    </div>
+    <div class="shot"><img src="assets/lock-lyrics.jpg" alt="Halo sur l'écran verrouillé, avec la pochette et les paroles synchronisées"></div>
+  </div>
+</header>
+
+<section id="fonctions">
+  <div class="wrap">
+    <h2>Tout ce que fait Halo</h2>
+    <p class="sub">Une seule petite app dans la barre des menus. Tu actives seulement ce que tu veux.</p>
+    <div class="grid">
+      <div class="card"><div class="ico" style="background:#ff5fa033">🎵</div><h3>Lecteur sur l'écran verrouillé</h3><p>Une carte en verre sur ton fond d'écran : titre, pause, barre de lecture. Le mot de passe et Touch ID marchent comme d'habitude.</p></div>
+      <div class="card"><div class="ico" style="background:#8c5cff33">✨</div><h3>Pochette en grand, animée</h3><p>Clique sur la pochette : elle grandit, le fond prend ses couleurs et bouge. Si l'album a une pochette animée sur Apple Music, elle s'anime aussi.</p></div>
+      <div class="card"><div class="ico" style="background:#db57db33">🎤</div><h3>Paroles synchronisées</h3><p>Les paroles défilent en rythme avec la chanson, ligne par ligne, comme sur iPhone.</p></div>
+      <div class="card"><div class="ico" style="background:#1ed76033">🎧</div><h3>Apple Music et Spotify</h3><p>Halo suit l'app qui joue, tout seul.</p></div>
+      <div class="card"><div class="ico" style="background:#ffffff1a">⬛️</div><h3>Une encoche utile</h3><p>Musique, minuteur, calendrier, téléchargements, étagère de fichiers avec AirDrop, et l'activité de Claude et ChatGPT.</p></div>
+      <div class="card"><div class="ico" style="background:#5856d633">🌙</div><h3>Volume et Concentration</h3><p>Monte le son ou active « Ne pas déranger » : l'encoche te l'affiche un instant, comme la Dynamic Island.</p></div>
+    </div>
+    <div class="duo">
+      <figure><img src="assets/notch.jpg" alt="L'encoche ouverte : musique, calendrier, Claude et minuteur"><figcaption>L'encoche ouverte au survol.</figcaption></figure>
+      <figure>
+        <div class="huds">
+          <img src="assets/hud-volume.png" alt="Bulle de volume dans l'encoche">
+          <img src="assets/hud-focus.png" alt="Bulle « Ne pas déranger » dans l'encoche">
+        </div>
+        <figcaption>Volume et mode Concentration, affichés dans l'encoche.</figcaption>
+      </figure>
+      <figure><img src="assets/lock-art.jpg" alt="La pochette en grand sur l'écran verrouillé"><figcaption>La pochette en grand, avec le fond animé.</figcaption></figure>
+      <figure><img src="assets/settings.jpg" alt="Le panneau de réglages en verre"><figcaption>Les réglages, en verre, aux couleurs de ta pochette.</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section id="installer">
+  <div class="wrap">
+    <h2>Installer Halo</h2>
+    <p class="sub">Deux minutes, une seule fois. Ensuite, Halo se met à jour tout seul.</p>
+    <ol class="steps">
+      <li><div><b>Télécharge</b> <a href="https://github.com/rayanmh26/Halo/releases/latest/download/Halo.dmg">Halo.dmg</a>, ouvre-le et glisse <b>Halo</b> sur le dossier <b>Applications</b>.</div></li>
+      <li><div>Lance Halo. macOS dit qu'il ne peut pas vérifier l'app : clique sur <b>Terminé</b>.</div></li>
+      <li><div>Ouvre <b>Réglages Système › Confidentialité et sécurité</b>, descends jusqu'à « Halo a été bloqué » et clique sur <b>Ouvrir quand même</b>.</div></li>
+      <li><div>Accepte les autorisations que Halo demande : <b>Musique</b> ou <b>Spotify</b> (indispensable), puis, si tu veux, Calendrier, Téléchargements et Accessibilité.</div></li>
+    </ol>
+    <p class="note">Pourquoi l'étape 3 ? Halo n'est pas validé par Apple, car ça demande un compte développeur payant. Tout le code est public sur <a href="https://github.com/rayanmh26/Halo">GitHub</a>, et tu peux aussi le compiler toi-même avec <code>./build.sh</code>.</p>
+  </div>
+</section>
+
+<section id="don">
+  <div class="wrap">
+    <div class="panel love">
+      <h2>Halo est gratuit, et le restera.</h2>
+      <p class="sub" style="margin-bottom:0">Pas de pub, pas d'abonnement, pas de version payante. Si Halo te plaît et que tu veux dire merci, tu peux faire un petit don. C'est entièrement libre.</p>
+      <div id="donate"></div>
+    </div>
+  </div>
+</section>
+
+<section id="avis">
+  <div class="wrap">
+    <h2>Ton avis compte</h2>
+    <p class="sub">Un bug, une idée, ou juste ce que tu en penses : dis-le, c'est comme ça que Halo s'améliore.</p>
+    <div class="fb">
+      <a class="card" href="https://github.com/rayanmh26/Halo/issues/new?template=avis.yml">
+        <div class="ico" style="background:#8c5cff33">💬</div>
+        <h3>Donner mon avis</h3>
+        <p>Ce que tu aimes, ce qui te manque, ta note.</p>
+        <div class="go">Écrire →</div>
+      </a>
+      <a class="card" href="https://github.com/rayanmh26/Halo/issues/new?template=idee.yml">
+        <div class="ico" style="background:#ff5fa033">💡</div>
+        <h3>Proposer une idée</h3>
+        <p>Une fonction que tu aimerais voir arriver.</p>
+        <div class="go">Proposer →</div>
+      </a>
+      <a class="card" href="https://github.com/rayanmh26/Halo/issues/new?template=bug.yml">
+        <div class="ico" style="background:#ff9f0a33">🐞</div>
+        <h3>Signaler un problème</h3>
+        <p>Quelque chose ne marche pas comme prévu.</p>
+        <div class="go">Signaler →</div>
+      </a>
+    </div>
+    <p class="note">Les formulaires s'ouvrent sur GitHub : il faut un compte GitHub (gratuit) pour les envoyer. Tu peux aussi lire <a href="https://github.com/rayanmh26/Halo/issues">ce que les autres ont proposé</a>.</p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div>Halo — gratuit et open source, sous licence <a href="https://github.com/rayanmh26/Halo/blob/main/LICENSE">MIT</a>.</div>
+    <div>Inspiré par Canopy et Boring Notch, écrit de zéro. Paroles : <a href="https://lrclib.net">LRCLIB</a>.</div>
+  </div>
+</footer>
+
+<script>
+  // ——— Dons ———
+  // Pour activer les dons, mets ici ton nom PayPal.me (ce qui suit paypal.me/ dans ton lien), par exemple "monnom".
+  const PAYPAL_ME = "";
+
+  const donate = document.getElementById("donate");
+  if (PAYPAL_ME) {
+    const base = "https://www.paypal.com/paypalme/" + encodeURIComponent(PAYPAL_ME);
+    donate.innerHTML =
+      '<div class="amounts">' +
+      [2, 5, 10].map(v => `<a href="${base}/${v}EUR" target="_blank" rel="noopener">${v} €</a>`).join("") +
+      `<a href="${base}" target="_blank" rel="noopener">Montant libre</a></div>` +
+      '<div class="actions"><a class="btn primary" target="_blank" rel="noopener" href="' + base + '">' +
+      '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 3 4.5 6.7 4.5c2.1 0 3.6 1.2 4.3 2.4h2c.7-1.2 2.2-2.4 4.3-2.4 3.7 0 5.8 3.9 4.3 7.3C19.5 16.4 12 21 12 21z"/></svg>' +
+      'Faire un don avec PayPal</a></div>';
+  } else {
+    donate.innerHTML = '<p class="soon">Les dons arrivent bientôt. En attendant, le plus beau des merci, c\'est d\'en parler autour de toi ⭐</p>';
+  }
+
+  // ——— Numéro de la dernière version ———
+  fetch("https://api.github.com/repos/rayanmh26/Halo/releases/latest")
+    .then(r => r.ok ? r.json() : null)
+    .then(r => {
+      if (!r || !r.tag_name) return;
+      document.getElementById("version").textContent =
+        "Version " + r.tag_name.replace(/^v/, "") + " · macOS 26 ou plus récent · puces Apple et Intel";
+    })
+    .catch(() => {});
+</script>
+</body>
+</html>

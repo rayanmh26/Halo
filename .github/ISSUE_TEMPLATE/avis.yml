@@ -1,0 +1,20 @@
+name: 💬 Donner mon avis
+description: Ce que tu penses de Halo, ce que tu aimes, ce qui te manque.
+title: "Avis : "
+labels: ["avis"]
+body:
+  - type: dropdown
+    id: note
+    attributes:
+      label: Ta note
+      options: ["⭐⭐⭐⭐⭐", "⭐⭐⭐⭐", "⭐⭐⭐", "⭐⭐", "⭐"]
+    validations:
+      required: true
+  - type: textarea
+    id: aime
+    attributes:
+      label: Ce que tu aimes
+  - type: textarea
+    id: manque
+    attributes:
+      label: Ce qui te manque ou te gêne
