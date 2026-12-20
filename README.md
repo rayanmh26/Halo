@@ -1,0 +1,105 @@
+<p align="center">
+  <img src="screenshots/icon.png" width="160" alt="Icône de Halo">
+</p>
+
+<h1 align="center">Halo</h1>
+
+<p align="center">
+  Un lecteur Apple Music sur l'écran de verrouillage du Mac, façon iPhone,<br>
+  et une encoche (notch) utile : musique, Claude, téléchargements, minuteur, calendrier, AirDrop.
+</p>
+
+<p align="center"><a href="#english">English below</a></p>
+
+---
+
+## Aperçu
+
+| Écran verrouillé | Pochette en grand | Paroles |
+|---|---|---|
+| ![Carte sur l'écran verrouillé](screenshots/lock-card.png) | ![Pochette en grand](screenshots/lock-art.png) | ![Paroles synchronisées](screenshots/lock-lyrics.png) |
+
+| Encoche ouverte | Réglages |
+|---|---|
+| ![Encoche](screenshots/notch.png) | ![Réglages](screenshots/settings.png) |
+
+> Les captures sont des rendus de test avec un faux morceau. Sur un vrai Mac, les cartes sont en verre (Liquid Glass).
+
+## Ce que fait Halo
+
+### Écran verrouillé
+- Une **carte en verre** sur ton fond d'écran, au-dessus de ta photo de profil : pochette, titre, barre de lecture que l'on peut déplacer, ☆ ⏮ ⏯ ⏭.
+- **Clic sur la pochette** : elle grandit au centre, le fond prend les couleurs de la pochette et bouge doucement.
+- **Bouton paroles** : la pochette passe à gauche, les **paroles synchronisées** défilent à droite (via [LRCLIB](https://lrclib.net)).
+- Le Mac peut **se verrouiller tout seul** pendant la musique quand tu ne le touches plus, et garder l'écran allumé.
+- Le mot de passe et Touch ID marchent normalement : la carte ne prend que les clics faits sur elle.
+
+### Encoche
+- **Musique** : pochette et égaliseur de part et d'autre de l'encoche ; au survol, commandes complètes.
+- **Claude Code** : un astérisque orange quand Claude travaille, une coche quand il a fini (via les *hooks* de Claude Code, voir plus bas).
+- **ChatGPT** *(expérimental)* : une étoile quand l'app ChatGPT répond, détectée grâce à l'accès Accessibilité.
+- **Téléchargements** : progression des fichiers en cours (Safari, Chrome, Arc, Firefox).
+- **Minuteur**, **calendrier** (prochains rendez-vous), **étagère** : glisse un fichier sur l'encoche pour le garder sous la main ou l'envoyer par **AirDrop**.
+
+### Réglages
+Un panneau en verre (barre des menus ou ⚙ dans l'encoche) pour tout activer ou désactiver et voir les autorisations.
+
+## Installation
+
+Il faut macOS 26 ou plus récent et Xcode (pour le compilateur Swift).
+
+```bash
+git clone <adresse-de-ce-dépôt>
+cd Halo
+./build.sh
+cp -R build/Halo.app /Applications/
+open /Applications/Halo.app
+```
+
+Au premier lancement, macOS demande plusieurs autorisations :
+- **Contrôler Musique** : indispensable pour lire le morceau en cours.
+- **Calendrier** et **dossier Téléchargements** : pour ces fonctions de l'encoche.
+- **Accessibilité** : seulement pour l'indicateur ChatGPT.
+
+### Indicateur Claude Code (optionnel)
+Halo écrit au premier lancement un petit script, `~/.halo/hook.sh`. Ajoute-le aux hooks de Claude Code dans `~/.claude/settings.json` :
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "\"$HOME/.halo/hook.sh\" working" }] }],
+    "PreToolUse":       [{ "matcher": "*", "hooks": [{ "type": "command", "command": "\"$HOME/.halo/hook.sh\" working" }] }],
+    "Notification":     [{ "hooks": [{ "type": "command", "command": "\"$HOME/.halo/hook.sh\" waiting" }] }],
+    "Stop":             [{ "hooks": [{ "type": "command", "command": "\"$HOME/.halo/hook.sh\" done" }] }],
+    "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "\"$HOME/.halo/hook.sh\" end" }] }]
+  }
+}
+```
+
+Le script note seulement l'état de chaque session dans `~/.halo/claude/`. Rien n'est envoyé ailleurs.
+
+## À savoir
+
+- **API privées de macOS** : pour s'afficher au-dessus de l'écran de verrouillage, Halo utilise SkyLight (`SLSSpaceCreate`, niveau 400). Pour verrouiller le Mac, il utilise `SACLockScreenImmediate`. Une mise à jour de macOS peut les casser.
+- **Signature** : l'app est signée localement (sans compte développeur Apple), avec une exigence basée sur son identifiant pour que macOS garde les autorisations entre deux compilations.
+- **ChatGPT** : la détection cherche un bouton « Stop » / « Arrêter » dans la fenêtre de l'app. Elle peut ne pas marcher selon la version de ChatGPT.
+- **Réseau** : Halo contacte uniquement LRCLIB (paroles) et l'API de recherche iTunes (pochettes manquantes), en envoyant le titre et l'artiste du morceau.
+- Journal de diagnostic : `~/Library/Logs/Halo.log`.
+
+## Crédits
+
+Inspiré par [Canopy](https://getcanopy.pro) et [Boring Notch](https://github.com/TheBoredTeam/boring.notch). Tout le code de Halo a été écrit de zéro ; il ne contient aucun code de ces projets. La technique d'affichage au-dessus de l'écran de verrouillage vient du projet open source [mininotch](https://github.com/andrefongkc-cyber/mininotch).
+
+Licence : [MIT](LICENSE).
+
+---
+
+<a id="english"></a>
+
+## English
+
+**Halo** is a small macOS app that brings an iPhone-style Apple Music player to the Mac **lock screen** (glass card, full-screen artwork with an animated background, time-synced lyrics) and turns the **notch** into something useful: now playing, Claude Code activity, ChatGPT activity (experimental), downloads, a timer, upcoming calendar events and a file shelf with AirDrop.
+
+**Build:** macOS 26+ and Xcode, then `./build.sh` and copy `build/Halo.app` to `/Applications`.
+
+**Notes:** it relies on private macOS APIs (SkyLight spaces at level 400 to draw above the lock screen, `SACLockScreenImmediate` to lock), which may break with future macOS updates. Lyrics come from LRCLIB; missing artwork from the iTunes Search API. The Claude Code indicator uses Claude Code hooks (see the JSON above). Inspired by Canopy and Boring Notch, written from scratch. MIT licensed.

@@ -1,0 +1,1318 @@
+// Halo — lecteur Apple Music sur l'écran de verrouillage du Mac, façon iPhone :
+// carte en verre sur ton fond d'écran, pochette en grand au clic, paroles synchronisées.
+
+import SwiftUI
+import AppKit
+import CoreImage
+import IOKit.pwr_mgt
+import ServiceManagement
+
+// MARK: - Journal (~/Library/Logs/Halo.log)
+
+func haloLog(_ msg: String) {
+    let line = "\(Date().formatted(date: .omitted, time: .standard)) \(msg)\n"
+    let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Halo.log")
+    if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close() }
+    else { try? line.write(to: url, atomically: true, encoding: .utf8) }
+}
+
+// MARK: - Modèle
+
+struct TrackInfo: Equatable {
+    var id: String
+    var title: String
+    var artist: String
+    var album: String
+    var duration: Double
+    var favorited: Bool
+}
+
+struct LyricLine: Identifiable, Equatable {
+    let id: Int
+    let time: Double
+    let text: String
+    var isGap: Bool { text.isEmpty }
+}
+
+enum MusicPermission { case unknown, granted, denied, musicClosed }
+
+// MARK: - Lecture et contrôle d'Apple Music
+
+@MainActor
+final class Player: ObservableObject {
+    static let shared = Player()
+    static let defaultPalette: [Color] = [
+        Color(red: 0.20, green: 0.10, blue: 0.35), Color(red: 0.35, green: 0.12, blue: 0.40), Color(red: 0.10, green: 0.15, blue: 0.40),
+        Color(red: 0.30, green: 0.08, blue: 0.30), Color(red: 0.15, green: 0.10, blue: 0.30), Color(red: 0.25, green: 0.15, blue: 0.45),
+        Color(red: 0.10, green: 0.08, blue: 0.25), Color(red: 0.28, green: 0.10, blue: 0.35), Color(red: 0.12, green: 0.12, blue: 0.30),
+    ]
+
+    @Published private(set) var track: TrackInfo?
+    @Published private(set) var isPlaying = false
+    @Published private(set) var artwork: NSImage?
+    @Published private(set) var blurredArtwork: NSImage?
+    @Published private(set) var palette: [Color] = Player.defaultPalette
+    @Published private(set) var lines: [LyricLine] = []
+    @Published private(set) var synced = false
+    @Published private(set) var elapsed: Double = 0
+    @Published private(set) var currentLine: Int = -1
+    @Published private(set) var permission: MusicPermission = .unknown
+
+    private var basePos = 0.0
+    private var baseDate = Date()
+    private var tick = 0
+    private var ignorePollUntil = Date.distantPast
+
+    private lazy var pollScript = NSAppleScript(source: """
+    tell application "Music"
+        set pState to (player state as string)
+        if pState is "stopped" then return {pState}
+        try
+            set t to current track
+            set trackID to persistent ID of t
+            set nm to name of t
+            set ar to artist of t
+            set al to album of t
+            set du to duration of t
+        on error
+            return {pState}
+        end try
+        set fav to false
+        try
+            set fav to favorited of t
+        on error
+            try
+                set fav to loved of t
+            end try
+        end try
+        set pp to 0
+        try
+            set pp to player position
+        end try
+        return {pState, trackID, nm, ar, al, du, pp, fav}
+    end tell
+    """)!
+
+    private lazy var artworkScript = NSAppleScript(source: """
+    tell application "Music"
+        try
+            return raw data of artwork 1 of current track
+        end try
+        try
+            return data of artwork 1 of current track
+        end try
+        return ""
+    end tell
+    """)!
+
+    private lazy var localLyricsScript = NSAppleScript(source: """
+    tell application "Music"
+        try
+            return lyrics of current track
+        end try
+        return ""
+    end tell
+    """)!
+
+    func start() {
+        poll()
+        checkPermission(ask: true)
+        Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
+            MainActor.assumeIsolated { Player.shared.step() }
+        }
+    }
+
+    /// Demande (une fois) l'autorisation de piloter Musique et mémorise la réponse.
+    func checkPermission(ask: Bool) {
+        guard musicRunning else { permission = .musicClosed; return }
+        Task.detached {
+            let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.Music")
+            let status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, ask)
+            await MainActor.run {
+                haloLog("Autorisation Musique: \(status)")
+                switch status {
+                case noErr: Player.shared.permission = .granted
+                case OSStatus(procNotFound): Player.shared.permission = .musicClosed
+                default: Player.shared.permission = .denied
+                }
+            }
+        }
+    }
+
+    private func step() {
+        tick += 1
+        if tick % 5 == 0 { poll() }
+        if tick % 50 == 0, permission != .granted { checkPermission(ask: permission == .musicClosed) }
+        updateTime()
+    }
+
+    private var musicRunning: Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").isEmpty
+    }
+
+    func poll() {
+        guard musicRunning else { setStopped(); return }
+        guard Date() >= ignorePollUntil else { return }
+        var err: NSDictionary?
+        let d = pollScript.executeAndReturnError(&err)
+        if let err {
+            haloLog("Musique: erreur AppleScript \(err[NSAppleScript.errorNumber] ?? "?") \(err[NSAppleScript.errorMessage] ?? "")")
+            if (err[NSAppleScript.errorNumber] as? Int) == -1743 { permission = .denied }
+            return
+        }
+        if permission != .granted { permission = .granted }
+        let state = d.atIndex(1)?.stringValue ?? "stopped"
+        guard state != "stopped", d.numberOfItems >= 8 else { setStopped(); return }
+
+        let t = TrackInfo(
+            id: d.atIndex(2)?.stringValue ?? "",
+            title: d.atIndex(3)?.stringValue ?? "",
+            artist: d.atIndex(4)?.stringValue ?? "",
+            album: d.atIndex(5)?.stringValue ?? "",
+            duration: d.atIndex(6)?.doubleValue ?? 0,
+            favorited: d.atIndex(8)?.booleanValue ?? false
+        )
+        let playing = state == "playing"
+        if isPlaying != playing { isPlaying = playing }
+        basePos = d.atIndex(7)?.doubleValue ?? 0
+        baseDate = Date()
+
+        if track?.id != t.id {
+            haloLog("Musique: morceau \(t.title) — \(t.artist) [\(state)]")
+            track = t
+            trackChanged(t)
+        } else if track != t {
+            track = t
+        }
+        updateTime()
+    }
+
+    private func setStopped() {
+        if isPlaying { isPlaying = false }
+        if track != nil {
+            track = nil
+            lines = []
+            artwork = nil
+            blurredArtwork = nil
+            palette = Player.defaultPalette
+        }
+    }
+
+    private func updateTime() {
+        guard let t = track else { return }
+        let pos = isPlaying ? basePos + Date().timeIntervalSince(baseDate) : basePos
+        elapsed = max(0, t.duration > 0 ? min(pos, t.duration) : pos)
+
+        var idx = -1
+        if synced {
+            let target = elapsed + 0.25
+            for (i, l) in lines.enumerated() where l.time <= target { idx = i }
+        } else if !lines.isEmpty, t.duration > 0 {
+            idx = min(lines.count - 1, Int(elapsed / t.duration * Double(lines.count)))
+        }
+        if idx != currentLine { currentLine = idx }
+    }
+
+    // MARK: Commandes
+
+    private func run(_ command: String) {
+        var e: NSDictionary?
+        NSAppleScript(source: "tell application \"Music\"\n\(command)\nend tell")?.executeAndReturnError(&e)
+    }
+
+    func togglePlay() {
+        basePos = elapsed
+        baseDate = Date()
+        isPlaying.toggle()
+        ignorePollUntil = Date().addingTimeInterval(0.6)
+        run("playpause")
+    }
+
+    func next() { run("next track"); poll() }
+
+    func previous() { run("previous track"); poll() }
+
+    func seek(to seconds: Double) {
+        basePos = seconds
+        baseDate = Date()
+        ignorePollUntil = Date().addingTimeInterval(0.6)
+        updateTime()
+        run("set player position to \(String(format: "%.2f", seconds))")
+    }
+
+    func toggleFavorite() {
+        guard var t = track else { return }
+        t.favorited.toggle()
+        track = t
+        ignorePollUntil = Date().addingTimeInterval(0.6)
+        run("""
+        try
+            set favorited of current track to \(t.favorited)
+        on error
+            set loved of current track to \(t.favorited)
+        end try
+        """)
+    }
+
+    /// Pour l'aperçu de test (--render) : charge un morceau fictif.
+    func debugLoad(track t: TrackInfo, art: NSImage, lrc: String, elapsed e: Double) {
+        track = t; isPlaying = true
+        setArtwork(art)
+        lines = LyricsService.parseLRC(lrc); synced = true
+        basePos = e; baseDate = Date(); updateTime()
+    }
+
+    // MARK: Pochette et paroles
+
+    private func setArtwork(_ img: NSImage?) {
+        artwork = img
+        blurredArtwork = img.flatMap(Self.blur)
+        palette = img.map(Self.palette(from:)) ?? Player.defaultPalette
+    }
+
+    private func trackChanged(_ t: TrackInfo) {
+        lines = []
+        synced = false
+        currentLine = -1
+
+        var err: NSDictionary?
+        let d = artworkScript.executeAndReturnError(&err)
+        if err == nil, d.data.count > 100, let img = NSImage(data: d.data) {
+            setArtwork(img)
+        } else {
+            setArtwork(nil)
+            // Les morceaux Apple Music en streaming n'ont souvent pas de pochette accessible :
+            // on la récupère dans le catalogue iTunes.
+            Task {
+                let img = await ArtworkService.fetch(for: t)
+                guard self.track?.id == t.id, let img else { return }
+                self.setArtwork(img)
+            }
+        }
+
+        Task {
+            let result = await LyricsService.fetch(for: t)
+            guard self.track?.id == t.id else { return }
+            if let result {
+                self.lines = result.lines
+                self.synced = result.synced
+            } else {
+                var e: NSDictionary?
+                let local = self.localLyricsScript.executeAndReturnError(&e).stringValue ?? ""
+                if !local.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.lines = LyricsService.plainLines(local)
+                    self.synced = false
+                }
+            }
+            self.updateTime()
+        }
+    }
+
+    private static func cgImage(_ img: NSImage) -> CGImage? {
+        img.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+
+    static func blur(_ img: NSImage) -> NSImage? {
+        guard let cg = cgImage(img) else { return nil }
+        let ci = CIImage(cgImage: cg)
+        let scale = 120.0 / max(ci.extent.width, 1)
+        let small = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let blurred = small.clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 9])
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.4])
+            .cropped(to: small.extent)
+        guard let out = CIContext().createCGImage(blurred, from: small.extent) else { return nil }
+        return NSImage(cgImage: out, size: NSSize(width: out.width, height: out.height))
+    }
+
+    static func palette(from img: NSImage) -> [Color] {
+        guard let cg = cgImage(img) else { return defaultPalette }
+        let w = 3, h = 3
+        var data = [UInt8](repeating: 0, count: w * h * 4)
+        let ok: Bool = data.withUnsafeMutableBytes { buf in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard ok else { return defaultPalette }
+        return (0..<(w * h)).map { i in
+            let c = NSColor(srgbRed: CGFloat(data[i * 4]) / 255, green: CGFloat(data[i * 4 + 1]) / 255,
+                            blue: CGFloat(data[i * 4 + 2]) / 255, alpha: 1)
+            var hue: CGFloat = 0, sat: CGFloat = 0, bri: CGFloat = 0, a: CGFloat = 0
+            c.getHue(&hue, saturation: &sat, brightness: &bri, alpha: &a)
+            return Color(hue: hue, saturation: min(1, sat * 1.25), brightness: min(0.8, max(0.15, bri * 0.9)))
+        }
+    }
+}
+
+// MARK: - Pochette de secours (catalogue iTunes)
+
+enum ArtworkService {
+    private struct Response: Decodable { let results: [Item] }
+    private struct Item: Decodable { let artworkUrl100: String? }
+
+    static func fetch(for t: TrackInfo) async -> NSImage? {
+        var c = URLComponents(string: "https://itunes.apple.com/search")!
+        c.queryItems = [.init(name: "term", value: "\(t.artist) \(t.title)"),
+                        .init(name: "entity", value: "song"), .init(name: "limit", value: "1")]
+        guard let (data, _) = try? await URLSession.shared.data(from: c.url!),
+              let r = try? JSONDecoder().decode(Response.self, from: data),
+              let small = r.results.first?.artworkUrl100,
+              let url = URL(string: small.replacingOccurrences(of: "100x100bb", with: "1000x1000bb")),
+              let (img, _) = try? await URLSession.shared.data(from: url) else { return nil }
+        return NSImage(data: img)
+    }
+}
+
+// MARK: - Paroles (LRCLIB, base de paroles libre et gratuite)
+
+enum LyricsService {
+    struct Result { let lines: [LyricLine]; let synced: Bool }
+
+    private struct Entry: Decodable {
+        let syncedLyrics: String?
+        let plainLyrics: String?
+        let duration: Double?
+    }
+
+    static func fetch(for t: TrackInfo) async -> Result? {
+        var c = URLComponents(string: "https://lrclib.net/api/get")!
+        c.queryItems = [
+            .init(name: "track_name", value: t.title),
+            .init(name: "artist_name", value: t.artist),
+            .init(name: "album_name", value: t.album),
+            .init(name: "duration", value: String(Int(t.duration.rounded()))),
+        ]
+        if let e: Entry = await get(c.url!), let r = result(from: e) { return r }
+
+        var s = URLComponents(string: "https://lrclib.net/api/search")!
+        s.queryItems = [
+            .init(name: "track_name", value: cleanTitle(t.title)),
+            .init(name: "artist_name", value: mainArtist(t.artist)),
+        ]
+        guard let list: [Entry] = await get(s.url!), !list.isEmpty else { return nil }
+        let sorted = list.sorted { a, b in
+            let da = abs((a.duration ?? 0) - t.duration), db = abs((b.duration ?? 0) - t.duration)
+            let sa = a.syncedLyrics != nil, sb = b.syncedLyrics != nil
+            if sa != sb && min(da, db) < 8 { return sa }
+            return da < db
+        }
+        for e in sorted where abs((e.duration ?? t.duration) - t.duration) < 15 {
+            if let r = result(from: e) { return r }
+        }
+        return nil
+    }
+
+    private static func result(from e: Entry) -> Result? {
+        if let s = e.syncedLyrics, !s.isEmpty {
+            let l = parseLRC(s)
+            if !l.isEmpty { return Result(lines: l, synced: true) }
+        }
+        if let p = e.plainLyrics, !p.isEmpty { return Result(lines: plainLines(p), synced: false) }
+        return nil
+    }
+
+    private static func get<T: Decodable>(_ url: URL) async -> T? {
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("Halo/2.0 (macOS lock screen player)", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    static func parseLRC(_ s: String) -> [LyricLine] {
+        let re = try! NSRegularExpression(pattern: #"\[(\d+):(\d+(?:[.:]\d+)?)\]"#)
+        var out: [(Double, String)] = []
+        for raw in s.components(separatedBy: .newlines) {
+            let ns = raw as NSString
+            let ms = re.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+            guard let last = ms.last else { continue }
+            let text = ns.substring(from: last.range.upperBound).trimmingCharacters(in: .whitespaces)
+            for m in ms {
+                let mm = Double(ns.substring(with: m.range(at: 1))) ?? 0
+                let ss = Double(ns.substring(with: m.range(at: 2)).replacingOccurrences(of: ":", with: ".")) ?? 0
+                out.append((mm * 60 + ss, text))
+            }
+        }
+        out.sort { $0.0 < $1.0 }
+        var cleaned: [(Double, String)] = []
+        for item in out {
+            if item.1.isEmpty, cleaned.last?.1.isEmpty ?? true { continue }
+            cleaned.append(item)
+        }
+        while cleaned.last?.1.isEmpty == true { cleaned.removeLast() }
+        return cleaned.enumerated().map { LyricLine(id: $0.offset, time: $0.element.0, text: $0.element.1) }
+    }
+
+    static func plainLines(_ s: String) -> [LyricLine] {
+        s.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .enumerated()
+            .map { LyricLine(id: $0.offset, time: 0, text: $0.element) }
+    }
+
+    private static func cleanTitle(_ t: String) -> String {
+        var s = t
+        for p in [#"\s*[\(\[](feat|ft|with|avec)\.?[^\)\]]*[\)\]]"#, #"\s*-\s*.*(remaster|version|edit|live|mix).*$"#,
+                  #"\s*[\(\[].*(remaster|version|edit).*[\)\]]"#] {
+            s = s.replacingOccurrences(of: p, with: "", options: [.regularExpression, .caseInsensitive])
+        }
+        return s.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func mainArtist(_ a: String) -> String {
+        var s = a
+        for sep in [" & ", ", ", " feat. ", " feat ", " ft. ", " x ", " X "] {
+            if let r = s.range(of: sep) { s = String(s[..<r.lowerBound]) }
+        }
+        return s
+    }
+}
+
+// MARK: - Fond animé aux couleurs de la pochette
+
+struct AnimatedBackground: View {
+    let blurred: NSImage?
+    let palette: [Color]
+    var paused = false
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: paused)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            GeometryReader { g in
+                let side = hypot(g.size.width, g.size.height) * 1.45
+                ZStack {
+                    MeshGradient(width: 3, height: 3, points: Self.points(t), colors: palette)
+                    if let art = blurred {
+                        Image(nsImage: art)
+                            .resizable().interpolation(.high)
+                            .frame(width: side, height: side)
+                            .rotationEffect(.degrees(t.truncatingRemainder(dividingBy: 3600) * 5))
+                            .offset(x: side * 0.05 * sin(t * 0.13), y: side * 0.04 * cos(t * 0.11))
+                            .opacity(0.6)
+                        Image(nsImage: art)
+                            .resizable().interpolation(.high)
+                            .frame(width: side, height: side)
+                            .rotationEffect(.degrees(-t.truncatingRemainder(dividingBy: 3600) * 7 + 90))
+                            .offset(x: side * 0.06 * cos(t * 0.09), y: side * 0.05 * sin(t * 0.07))
+                            .blendMode(.softLight)
+                            .opacity(0.8)
+                    }
+                    Color.black.opacity(0.12)
+                }
+                .frame(width: g.size.width, height: g.size.height)
+                .clipped()
+            }
+        }
+        .animation(.easeInOut(duration: 1.5), value: palette)
+    }
+
+    static func points(_ t: Double) -> [SIMD2<Float>] {
+        func f(_ v: Double) -> Float { Float(v) }
+        return [
+            [0, 0], [f(0.5 + 0.2 * sin(t * 0.31)), 0], [1, 0],
+            [0, f(0.5 + 0.2 * sin(t * 0.27))], [f(0.5 + 0.22 * sin(t * 0.37)), f(0.5 + 0.22 * cos(t * 0.29))], [1, f(0.5 + 0.2 * cos(t * 0.33))],
+            [0, 1], [f(0.5 + 0.2 * cos(t * 0.23)), 1], [1, 1],
+        ]
+    }
+}
+
+// MARK: - Écran verrouillé : vues
+
+enum LockMode { case compact, art, lyrics }
+
+@MainActor
+final class LockUI: ObservableObject {
+    static let shared = LockUI()
+    @Published var mode: LockMode = .compact
+    /// Cadre de la carte dans la fenêtre (origine en haut à gauche), pour laisser passer les clics ailleurs.
+    var cardRect: CGRect = .zero
+}
+
+struct LockRootView: View {
+    @ObservedObject var player = Player.shared
+    @ObservedObject var ui = LockUI.shared
+    @AppStorage("cardOffset") private var cardOffset = 0.0
+    @State private var cardH: CGFloat = 150
+
+    private var mode: LockMode {
+        if ui.mode == .lyrics && player.lines.isEmpty { return .art }
+        return ui.mode
+    }
+
+    // Toutes les vues restent en place : seules la position, la taille et l'opacité s'animent.
+    // Rien n'est recréé au clic, d'où des transitions sans à-coup.
+    var body: some View {
+        GeometryReader { geo in
+            let W = geo.size.width, H = geo.size.height
+            let m = mode
+            let expanded = m != .compact
+            let big = min(H * 0.38, W * 0.3)
+            let top = H * 0.31
+            let colX = m == .lyrics ? W * 0.285 : W / 2
+            let cardC = expanded
+                ? CGPoint(x: colX, y: top + big + H * 0.045 + cardH / 2)
+                : CGPoint(x: W / 2, y: H * (0.655 + cardOffset))
+            let artSize: CGFloat = expanded ? big : 54
+            let artC = expanded
+                ? CGPoint(x: colX, y: top + big / 2)
+                : CGPoint(x: cardC.x - 170 + 16 + 27, y: cardC.y - cardH / 2 + 15 + 27)
+
+            ZStack {
+                AnimatedBackground(blurred: player.blurredArtwork, palette: player.palette, paused: !expanded)
+                    .opacity(expanded ? 1 : 0)
+                    .allowsHitTesting(expanded)
+                    .onTapGesture { ui.mode = .compact }
+
+                LockClock(height: H, palette: player.palette)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, H * 0.075)
+                    .opacity(expanded ? 1 : 0)
+                    .scaleEffect(expanded ? 1 : 0.96)
+                    .allowsHitTesting(false)
+
+                TopPill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(.top, 22).padding(.leading, 26)
+                    .opacity(expanded ? 1 : 0)
+                    .allowsHitTesting(expanded)
+
+                if let t = player.track {
+                    if !player.lines.isEmpty {
+                        LyricsView(lines: player.lines, current: player.currentLine, synced: player.synced,
+                                   fontSize: max(26, H * 0.036))
+                            .frame(width: W * 0.36, height: H * 0.56)
+                            .position(x: W * 0.68 + (m == .lyrics ? 0 : 60), y: H * 0.6)
+                            .opacity(m == .lyrics ? 1 : 0)
+                            .allowsHitTesting(false)
+                    }
+
+                    ControlsCard(track: t, compact: !expanded)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { r in
+                            ui.cardRect = r
+                            if abs(r.height - cardH) > 1 { cardH = r.height }
+                        }
+                        .position(cardC)
+
+                    ArtView(image: player.artwork, size: artSize, expanded: expanded, playing: player.isPlaying)
+                        .position(artC)
+                        .onTapGesture { ui.mode = expanded ? .compact : .art }
+                }
+            }
+            .frame(width: W, height: H)
+            .animation(.spring(response: 0.38, dampingFraction: 0.86), value: m)
+            .animation(.easeInOut(duration: 0.35), value: player.track == nil)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+struct LockClock: View {
+    let height: CGFloat
+    let palette: [Color]
+
+    var body: some View {
+        TimelineView(.everyMinute) { ctx in
+            VStack(spacing: 0) {
+                Text(ctx.date, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
+                    .font(.system(size: height * 0.03, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                Text(ctx.date, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute())
+                    .font(.system(size: height * 0.15, weight: .heavy, design: .rounded))
+                    .foregroundStyle(
+                        LinearGradient(colors: [.white.opacity(0.97), .white.opacity(0.72)],
+                                       startPoint: .top, endPoint: .bottom))
+                    .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+            }
+            .environment(\.locale, Locale(identifier: "fr_FR"))
+        }
+    }
+}
+
+struct TopPill: View {
+    @ObservedObject var player = Player.shared
+    @ObservedObject var ui = LockUI.shared
+
+    var body: some View {
+        HStack(spacing: 4) {
+            IconButton(name: "xmark", size: 13) { ui.mode = .compact }
+            if !player.lines.isEmpty {
+                IconButton(name: "quote.bubble", size: 13, active: ui.mode == .lyrics) {
+                    ui.mode = ui.mode == .lyrics ? .art : .lyrics
+                }
+            }
+        }
+        .padding(.horizontal, 6).padding(.vertical, 2)
+        .glassEffect(.regular, in: .capsule)
+    }
+}
+
+struct ArtView: View {
+    let image: NSImage?
+    let size: CGFloat
+    let expanded: Bool
+    let playing: Bool
+
+    var body: some View {
+        ArtImage(image: image)
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: expanded ? size * 0.04 : 9, style: .continuous))
+            .shadow(color: .black.opacity(expanded ? 0.3 : 0.2), radius: expanded ? 30 : 4, y: expanded ? 16 : 2)
+            .scaleEffect(expanded && !playing ? 0.9 : 1)
+            .animation(.spring(response: 0.45, dampingFraction: 0.75), value: playing)
+            .contentShape(Rectangle())
+    }
+}
+
+struct ArtImage: View {
+    let image: NSImage?
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
+            } else {
+                Rectangle().fill(.white.opacity(0.2))
+                Image(systemName: "music.note").font(.system(size: 22)).foregroundStyle(.white.opacity(0.7))
+            }
+        }
+    }
+}
+
+struct ControlsCard: View {
+    @ObservedObject var player = Player.shared
+    @ObservedObject var ui = LockUI.shared
+    let track: TrackInfo
+    let compact: Bool
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                if compact {
+                    HStack(spacing: 12) {
+                        Color.clear.frame(width: 54, height: 54)   // place de la pochette (dessinée au-dessus)
+                        titles(alignment: .leading)
+                        Spacer(minLength: 4)
+                        Equalizer(playing: player.isPlaying)
+                    }
+                    .transition(.opacity)
+                } else {
+                    ZStack {
+                        titles(alignment: .center).padding(.horizontal, 30)
+                        HStack { Spacer(); Equalizer(playing: player.isPlaying) }
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .frame(height: 54)
+
+            Scrubber(elapsed: player.elapsed, duration: track.duration) { player.seek(to: $0) }
+
+            HStack(spacing: 0) {
+                IconButton(name: track.favorited ? "star.fill" : "star", size: 17) { player.toggleFavorite() }
+                Spacer()
+                IconButton(name: "backward.fill", size: 19) { player.previous() }
+                Spacer()
+                IconButton(name: player.isPlaying ? "pause.fill" : "play.fill", size: 25) { player.togglePlay() }
+                Spacer()
+                IconButton(name: "forward.fill", size: 19) { player.next() }
+                Spacer()
+                IconButton(name: "quote.bubble", size: 17, active: ui.mode == .lyrics) {
+                    ui.mode = ui.mode == .lyrics ? .art : .lyrics
+                }
+                .opacity(player.lines.isEmpty ? 0.35 : 1)
+                .disabled(player.lines.isEmpty)
+            }
+        }
+        .padding(.horizontal, 16).padding(.top, 15).padding(.bottom, 8)
+        .frame(width: 340)
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .shadow(color: .black.opacity(0.12), radius: 20, y: 8)
+    }
+
+    private func titles(alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 2) {
+            Text(track.title).font(.system(size: 14, weight: .semibold))
+            Text(track.artist).font(.system(size: 13)).opacity(0.75)
+        }
+        .lineLimit(1)
+        .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.25), radius: 3)
+        .frame(maxWidth: .infinity, alignment: alignment == .center ? .center : .leading)
+    }
+}
+
+struct IconButton: View {
+    let name: String
+    let size: CGFloat
+    var active = false
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white.opacity(active || hover ? 1 : 0.88))
+                .shadow(color: .black.opacity(0.25), radius: 3)
+                .frame(width: size + 22, height: size + 18)
+                .contentShape(Rectangle())
+                .scaleEffect(hover ? 1.1 : 1)
+                .animation(.easeOut(duration: 0.15), value: hover)
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+struct Equalizer: View {
+    let playing: Bool
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 15, paused: !playing)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 2.5) {
+                ForEach(0..<4, id: \.self) { i in
+                    Capsule().fill(.white.opacity(0.85))
+                        .frame(width: 2.5, height: playing ? 4 + 10 * abs(sin(t * 3.1 + Double(i) * 1.4)) : 3)
+                }
+            }
+            .frame(width: 20, height: 16)
+        }
+    }
+}
+
+struct Scrubber: View {
+    let elapsed: Double
+    let duration: Double
+    let onSeek: (Double) -> Void
+    @State private var drag: Double?
+
+    var body: some View {
+        let frac = drag ?? (duration > 0 ? min(1, max(0, elapsed / duration)) : 0)
+        HStack(spacing: 8) {
+            Text(fmt(frac * duration)).frame(width: 34, alignment: .trailing)
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.28))
+                    Capsule().fill(.white.opacity(0.92)).frame(width: max(0, g.size.width * frac))
+                }
+                .frame(height: drag == nil ? 5 : 8)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { v in drag = min(1, max(0, v.location.x / g.size.width)) }
+                        .onEnded { v in
+                            onSeek(min(1, max(0, v.location.x / g.size.width)) * duration)
+                            drag = nil
+                        })
+                .animation(.easeOut(duration: 0.15), value: drag == nil)
+            }
+            .frame(height: 16)
+            Text("-" + fmt(duration * (1 - frac))).frame(width: 38, alignment: .leading)
+        }
+        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+        .foregroundStyle(.white.opacity(0.8))
+        .shadow(color: .black.opacity(0.2), radius: 2)
+    }
+
+    private func fmt(_ s: Double) -> String {
+        let v = Int(max(0, s).rounded(.down))
+        return String(format: "%d:%02d", v / 60, v % 60)
+    }
+}
+
+struct LyricsView: View {
+    let lines: [LyricLine]
+    let current: Int
+    let synced: Bool
+    let fontSize: CGFloat
+
+    var body: some View {
+        GeometryReader { g in
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: fontSize * 0.75) {
+                        Color.clear.frame(height: g.size.height * 0.4)
+                        ForEach(lines) { line in row(line).id(line.id) }
+                        Color.clear.frame(height: g.size.height * 0.6)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollDisabled(true)
+                .mask(
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0), .init(color: .black, location: 0.18),
+                        .init(color: .black, location: 0.78), .init(color: .clear, location: 1),
+                    ], startPoint: .top, endPoint: .bottom))
+                .onAppear { proxy.scrollTo(max(current, 0), anchor: UnitPoint(x: 0, y: 0.4)) }
+                .onChange(of: current) { _, new in
+                    withAnimation(.spring(response: 0.7, dampingFraction: 0.85)) {
+                        proxy.scrollTo(max(new, 0), anchor: UnitPoint(x: 0, y: 0.4))
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ line: LyricLine) -> some View {
+        let active = line.id == current
+        let distance = Double(abs(line.id - current))
+        Group {
+            if line.isGap {
+                Text("•  •  •").font(.system(size: fontSize * 0.8, weight: .heavy))
+            } else {
+                Text(line.text).font(.system(size: fontSize, weight: .bold))
+            }
+        }
+        .foregroundStyle(.white.opacity(active ? 1 : (synced ? 0.4 : 0.6)))
+        .blur(radius: synced && !active ? min(distance, 4) * 0.45 : 0)
+        .shadow(color: .black.opacity(active ? 0.15 : 0), radius: 6)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(.easeInOut(duration: 0.45), value: current)
+    }
+}
+
+// MARK: - Fenêtre au-dessus de l'écran de verrouillage (SkyLight, API privée de macOS)
+
+/// Place une fenêtre dans un « espace » au niveau 400, juste au-dessus de l'écran de verrouillage (300).
+@MainActor
+final class LockScreenSpace {
+    static let shared = LockScreenSpace()
+
+    private typealias MainConnection = @convention(c) () -> Int32
+    private typealias SpaceCreate = @convention(c) (Int32, Int32, CFDictionary?) -> UInt64
+    private typealias SetAbsoluteLevel = @convention(c) (Int32, UInt64, Int32) -> Int32
+    private typealias ShowSpaces = @convention(c) (Int32, CFArray) -> Int32
+    private typealias AddWindows = @convention(c) (Int32, UInt64, CFArray, Int32) -> Int32
+
+    private var connection: Int32 = 0
+    private var space: UInt64 = 0
+    private var addWindows: AddWindows?
+
+    private init() {
+        guard let h = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight", RTLD_LAZY),
+              let mc = dlsym(h, "SLSMainConnectionID"), let sc = dlsym(h, "SLSSpaceCreate"),
+              let sl = dlsym(h, "SLSSpaceSetAbsoluteLevel"), let ss = dlsym(h, "SLSShowSpaces"),
+              let aw = dlsym(h, "SLSSpaceAddWindowsAndRemoveFromSpaces") else {
+            haloLog("SkyLight indisponible")
+            return
+        }
+        connection = unsafeBitCast(mc, to: MainConnection.self)()
+        space = unsafeBitCast(sc, to: SpaceCreate.self)(connection, 1, nil)
+        _ = unsafeBitCast(sl, to: SetAbsoluteLevel.self)(connection, space, 400)
+        _ = unsafeBitCast(ss, to: ShowSpaces.self)(connection, [NSNumber(value: space)] as CFArray)
+        addWindows = unsafeBitCast(aw, to: AddWindows.self)
+    }
+
+    func adopt(_ window: NSWindow) {
+        guard let addWindows, space != 0 else { return }
+        let status = addWindows(connection, space, [NSNumber(value: window.windowNumber)] as CFArray, 7)
+        haloLog("SkyLight: espace \(space), ajout fenêtre -> \(status)")
+    }
+}
+
+final class LockPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+final class FirstMouseHostingView<V: View>: NSHostingView<V> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+@MainActor
+final class LockController {
+    static let shared = LockController()
+    private(set) var locked = false
+    private var panel: LockPanel?
+    private var mouseTimer: Timer?
+
+    func start() {
+        let c = DistributedNotificationCenter.default()
+        c.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { LockController.shared.screenLocked() }
+        }
+        c.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { LockController.shared.screenUnlocked() }
+        }
+    }
+
+    private func screenLocked() {
+        haloLog("Verrouillé — morceau: \(Player.shared.track?.title ?? "aucun")")
+        locked = true
+        NotchController.shared.setHidden(true)
+        LockUI.shared.mode = .compact
+        Player.shared.poll()
+        present()
+    }
+
+    private func screenUnlocked() {
+        haloLog("Déverrouillé")
+        locked = false
+        dismiss()
+        NotchController.shared.setHidden(false)
+        LockUI.shared.mode = .compact
+    }
+
+    private func present() {
+        guard panel == nil, let screen = NSScreen.screens.first else { return }
+        let p = LockPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                          backing: .buffered, defer: false)
+        p.setFrame(screen.frame, display: false)
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = false
+        p.level = .screenSaver
+        p.collectionBehavior = [.stationary, .ignoresCycle, .fullScreenAuxiliary]
+        p.isReleasedWhenClosed = false
+        p.hidesOnDeactivate = false
+        p.ignoresMouseEvents = true
+        p.animationBehavior = .none
+        p.contentView = FirstMouseHostingView(rootView: LockRootView())
+        p.orderFrontRegardless()
+        LockScreenSpace.shared.adopt(p)
+        haloLog("Fenêtre affichée n°\(p.windowNumber) visible=\(p.isVisible) cadre=\(p.frame)")
+        panel = p
+
+        mouseTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+            MainActor.assumeIsolated { LockController.shared.updateMouse() }
+        }
+    }
+
+    private func dismiss() {
+        mouseTimer?.invalidate()
+        mouseTimer = nil
+        panel?.orderOut(nil)
+        panel?.contentView = nil
+        panel = nil
+    }
+
+    /// La fenêtre ne capte la souris que sur la carte (ou partout en mode plein écran),
+    /// pour ne pas gêner la photo de profil ni le champ du mot de passe.
+    private func updateMouse() {
+        guard let p = panel, let screen = p.screen ?? NSScreen.screens.first else { return }
+        let interactive: Bool
+        if Player.shared.track == nil {
+            interactive = false
+        } else if LockUI.shared.mode != .compact {
+            interactive = true
+        } else {
+            let m = NSEvent.mouseLocation
+            let local = CGPoint(x: m.x - screen.frame.minX, y: screen.frame.maxY - m.y)
+            interactive = LockUI.shared.cardRect.insetBy(dx: -4, dy: -4).contains(local)
+        }
+        if p.ignoresMouseEvents == interactive { p.ignoresMouseEvents = !interactive }
+        if Player.shared.track == nil, LockUI.shared.mode != .compact { LockUI.shared.mode = .compact }
+    }
+}
+
+// MARK: - Verrouillage auto et écran allumé pendant la musique
+
+@MainActor
+final class PowerManager {
+    static let shared = PowerManager()
+    private var assertion: IOPMAssertionID = 0
+    private var hasAssertion = false
+    private var lastLock = Date.distantPast
+
+    func start() {
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+            MainActor.assumeIsolated { PowerManager.shared.check() }
+        }
+    }
+
+    private func pref(_ key: String, _ def: Bool) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? def }
+
+    private func check() {
+        let playing = Player.shared.isPlaying
+        let wantAwake = playing && pref("keepAwake", true)
+        if wantAwake && !hasAssertion {
+            hasAssertion = IOPMAssertionCreateWithName(
+                kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                "Halo : musique en cours" as CFString, &assertion) == kIOReturnSuccess
+        } else if !wantAwake && hasAssertion {
+            IOPMAssertionRelease(assertion)
+            hasAssertion = false
+        }
+
+        let delay = (UserDefaults.standard.object(forKey: "delayMinutes") as? Double ?? 2) * 60
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        if pref("autoLock", true), playing, !LockController.shared.locked, idle >= delay,
+           Date().timeIntervalSince(lastLock) > 60 {
+            lastLock = Date()
+            Self.lockNow()
+        }
+    }
+
+    static func lockNow() {
+        typealias Lock = @convention(c) () -> Int32
+        if let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY),
+           let f = dlsym(h, "SACLockScreenImmediate") {
+            _ = unsafeBitCast(f, to: Lock.self)()
+        }
+    }
+}
+
+// MARK: - Encoche : état de Claude (lu dans ~/.halo/claude, écrit par un petit script appelé par Claude Code)
+
+enum ClaudeState: Equatable { case idle, working, waiting, done }
+
+@MainActor
+final class ClaudeMonitor: ObservableObject {
+    static let shared = ClaudeMonitor()
+    @Published private(set) var state: ClaudeState = .idle
+
+    static let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".halo")
+    private var dir: URL { Self.home.appendingPathComponent("claude") }
+
+    /// Script appelé par les « hooks » de Claude Code : il note l'état de chaque session dans un fichier.
+    static let hookScript = """
+    #!/bin/sh
+    # Appelé par Claude Code : hook.sh working|waiting|done|end
+    state="$1"
+    dir="$HOME/.halo/claude"
+    mkdir -p "$dir"
+    input=$(cat)
+    case "$input" in *"waiting for your input"*) exit 0 ;; esac
+    sid=$(printf '%s' "$input" | sed -n 's/.*"session_id" *: *"\\([^"]*\\)".*/\\1/p' | head -1)
+    [ -z "$sid" ] && sid=default
+    if [ "$state" = "end" ]; then rm -f -- "${dir:?}/${sid:?}"; else printf '%s' "$state" > "$dir/$sid"; fi
+    exit 0
+    """
+
+    func debugSet(_ s: ClaudeState) { state = s }
+
+    func start() {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let script = Self.home.appendingPathComponent("hook.sh")
+        try? Self.hookScript.write(to: script, atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+            MainActor.assumeIsolated { ClaudeMonitor.shared.scan() }
+        }
+    }
+
+    private func scan() {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let now = Date()
+        var working = false, waiting = false
+        var lastDone: Date?
+        for f in files {
+            guard let mtime = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { continue }
+            let age = now.timeIntervalSince(mtime)
+            if age > 86_400 { try? fm.removeItem(at: f); continue }
+            let s = (try? String(contentsOf: f, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            switch s {
+            case "working" where age < 1800: working = true
+            case "waiting" where age < 3600: waiting = true
+            case "done": lastDone = max(lastDone ?? mtime, mtime)
+            default: break
+            }
+        }
+        let new: ClaudeState = working ? .working : waiting ? .waiting
+            : (lastDone.map { now.timeIntervalSince($0) < 6 } == true ? .done : .idle)
+        if new != state { state = new }
+    }
+}
+
+// MARK: - Encoche : vues
+
+@MainActor
+final class NotchUI: ObservableObject {
+    static let shared = NotchUI()
+    @Published var expanded = false
+    @Published var tab: NotchTab = .home
+    @Published var showTimerPicker = false
+    var notchW: CGFloat = 180
+    var notchH: CGFloat = 32
+    var compactW: CGFloat = 180
+    var contentSize = CGSize(width: 620, height: 200)
+}
+
+/// Forme de l'encoche : petits arrondis « évasés » en haut, coins arrondis en bas.
+struct NotchShape: Shape {
+    var topR: CGFloat
+    var bottomR: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(topR, bottomR) }
+        set { topR = newValue.first; bottomR = newValue.second }
+    }
+
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let w = r.width, h = r.height
+        let br = max(0, min(bottomR, h / 2, (w - 2 * topR) / 2))
+        p.move(to: CGPoint(x: 0, y: 0))
+        p.addQuadCurve(to: CGPoint(x: topR, y: topR), control: CGPoint(x: topR, y: 0))
+        p.addLine(to: CGPoint(x: topR, y: h - br))
+        p.addQuadCurve(to: CGPoint(x: topR + br, y: h), control: CGPoint(x: topR, y: h))
+        p.addLine(to: CGPoint(x: w - topR - br, y: h))
+        p.addQuadCurve(to: CGPoint(x: w - topR, y: h - br), control: CGPoint(x: w - topR, y: h))
+        p.addLine(to: CGPoint(x: w - topR, y: topR))
+        p.addQuadCurve(to: CGPoint(x: w, y: 0), control: CGPoint(x: w - topR, y: 0))
+        p.closeSubpath()
+        return p
+    }
+}
+
+struct ClaudeBadge: View {
+    let state: ClaudeState
+    let size: CGFloat
+
+    var body: some View {
+        switch state {
+        case .working:
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+                let t = ctx.date.timeIntervalSinceReferenceDate
+                Image(systemName: "asterisk")
+                    .font(.system(size: size, weight: .heavy))
+                    .foregroundStyle(NotchRootView.claudeOrange)
+                    .rotationEffect(.degrees(t.truncatingRemainder(dividingBy: 360) * 120))
+                    .scaleEffect(0.85 + 0.15 * abs(sin(t * 2.2)))
+            }
+        case .waiting:
+            TimelineView(.animation(minimumInterval: 1.0 / 20)) { ctx in
+                let t = ctx.date.timeIntervalSinceReferenceDate
+                Image(systemName: "exclamationmark.bubble.fill")
+                    .font(.system(size: size, weight: .semibold))
+                    .foregroundStyle(NotchRootView.claudeOrange)
+                    .opacity(0.55 + 0.45 * abs(sin(t * 2.5)))
+            }
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.green)
+                .transition(.scale.combined(with: .opacity))
+        case .idle:
+            EmptyView()
+        }
+    }
+}
+
+struct SpinningArt: View {
+    let image: NSImage?
+    let playing: Bool
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !playing)) { ctx in
+            ArtImage(image: image)
+                .clipShape(Circle())
+                .rotationEffect(.degrees(ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 360) * 40))
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            if let i = CommandLine.arguments.firstIndex(of: "--render"), i + 2 < CommandLine.arguments.count {
+                DebugRender.run(output: CommandLine.arguments[i + 1], mode: CommandLine.arguments[i + 2])
+                return
+            }
+            haloLog("--- Halo démarre")
+            Player.shared.start()
+            LockController.shared.start()
+            PowerManager.shared.start()
+            ClaudeMonitor.shared.start()
+            ChatGPTMonitor.shared.start()
+            DownloadMonitor.shared.start()
+            TimerModel.shared.startTicking()
+            CalendarModel.shared.start()
+            NotchController.shared.start()
+            if !UserDefaults.standard.bool(forKey: "loginItemDefaulted") {
+                UserDefaults.standard.set(true, forKey: "loginItemDefaulted")
+                do { try SMAppService.mainApp.register() } catch { haloLog("Démarrage auto : \(error)") }
+            }
+            SettingsWindow.shared.show()
+        }
+    }
+}
+
+@main
+struct HaloApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+
+    var body: some Scene {
+        MenuBarExtra("Halo", systemImage: "music.note.tv") {
+            SettingsView(popover: true)
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
+// MARK: - Aperçu de test (--render <fichier.png> <compact|art|lyrics>)
+
+@MainActor
+enum DebugRender {
+    static func run(output: String, mode: String) {
+        let size = NSSize(width: 1470, height: 956)
+        let art = NSImage(size: NSSize(width: 600, height: 600), flipped: false) { r in
+            NSGradient(colors: [.systemMint, .systemPink, .systemPurple])!.draw(in: r, angle: -90)
+            NSColor(white: 1, alpha: 0.8).setFill(); NSBezierPath(ovalIn: r.insetBy(dx: 170, dy: 170)).fill()
+            return true
+        }
+        let lrc = "[00:10.00]Première ligne des paroles\n[00:14.00]Deuxième ligne, celle qu'on chante\n[00:18.00]Troisième ligne un peu plus longue pour voir le retour à la ligne\n[00:22.00]\n[00:27.00]Quatrième ligne\n[00:31.00]Cinquième ligne"
+        Player.shared.debugLoad(track: TrackInfo(id: "x", title: "Titre du morceau", artist: "Artiste", album: "Album",
+                                                 duration: 200, favorited: false),
+                                art: art, lrc: lrc, elapsed: 15)
+        if mode.hasPrefix("notch") {
+            NotchUI.shared.notchW = 179; NotchUI.shared.notchH = 32
+            NotchUI.shared.expanded = mode.contains("open")
+            if mode.contains("claude") { ClaudeMonitor.shared.debugSet(.working) }
+            if mode.contains("timer") { TimerModel.shared.start(minutes: 5) }
+            let v = NSHostingView(rootView: ZStack(alignment: .top) {
+                LinearGradient(colors: [.gray, .white], startPoint: .top, endPoint: .bottom)
+                NotchRootView()
+            })
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 320), styleMask: [.borderless], backing: .buffered, defer: false)
+            w.contentView = v
+            w.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+            w.orderFrontRegardless()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { exit(1) }
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: output))
+                exit(0)
+            }
+            return
+        }
+        if mode == "settings" {
+            haloNoGlass = true
+            let v = NSHostingView(rootView: SettingsView())
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 740), styleMask: [.borderless], backing: .buffered, defer: false)
+            w.contentView = v
+            w.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+            w.orderFrontRegardless()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { exit(1) }
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: output))
+                exit(0)
+            }
+            return
+        }
+        LockUI.shared.mode = mode == "lyrics" ? .lyrics : mode == "art" ? .art : .compact
+        let wallpaper = LinearGradient(colors: [Color(red: 0.35, green: 0.42, blue: 0.5), Color(red: 0.55, green: 0.45, blue: 0.35),
+                                                Color(red: 0.2, green: 0.3, blue: 0.15)], startPoint: .top, endPoint: .bottom)
+        let view = NSHostingView(rootView: ZStack { wallpaper; LockRootView() })
+        let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        win.contentView = view
+        win.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        win.orderFrontRegardless()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(1) }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: output))
+            exit(0)
+        }
+    }
+}
