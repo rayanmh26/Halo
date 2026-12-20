@@ -125,6 +125,9 @@
   .amounts a:hover { background: rgba(255, 255, 255, 0.12); }
   .soon { color: var(--muted); font-size: 14px; margin-top: 14px; }
 
+  .panel.story p { color: var(--muted); font-size: 17px; max-width: 760px; margin: 0 0 14px; }
+  .panel.story p b { color: var(--text); }
+  .panel.story p:last-child { margin-bottom: 0; }
   .fb { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; }
   .fb a.card { text-decoration: none; transition: transform .15s ease, background .15s ease; }
   .fb a.card:hover { transform: translateY(-2px); background: rgba(255, 255, 255, 0.09); }
@@ -143,6 +146,7 @@
     <div class="links">
       <a href="#fonctions">Fonctions</a>
       <a href="#installer">Installer</a>
+      <a href="#histoire">L'histoire</a>
       <a href="#don" class="keep">Faire un don</a>
       <a href="#avis" class="keep">Ton avis</a>
       <a href="https://github.com/rayanmh26/Halo">GitHub</a>
@@ -211,6 +215,18 @@
       <li><div>Accepte les autorisations que Halo demande : <b>Musique</b> ou <b>Spotify</b> (indispensable), puis, si tu veux, Calendrier, Téléchargements et Accessibilité.</div></li>
     </ol>
     <p class="note">Pourquoi l'étape 3 ? Halo n'est pas validé par Apple, car ça demande un compte développeur payant. Tout le code est public sur <a href="https://github.com/rayanmh26/Halo">GitHub</a>, et tu peux aussi le compiler toi-même avec <code>./build.sh</code>.</p>
+  </div>
+</section>
+
+<section id="histoire">
+  <div class="wrap">
+    <div class="panel story">
+      <h2>Comment Halo a été fait</h2>
+      <p>Je vais être honnête : <b>Halo a été codé par une IA</b>, Claude. Et ça ne me dérange pas du tout de le dire.</p>
+      <p>Au départ, je voulais une app comme <b>Canopy</b> sur mon Mac, mais je n'avais pas l'argent pour l'acheter. Alors je me suis dit : pourquoi ne pas utiliser l'abonnement IA que j'ai déjà pour créer l'app moi-même, et la rendre <b>gratuite pour tout le monde</b> ?</p>
+      <p>Je ne suis pas développeur. Mon rôle a été celui d'un chef de projet : dire ce que je voulais, tester, montrer ce qui n'allait pas, demander des changements. Et j'apprends en même temps comment tout ça fonctionne.</p>
+      <p>Le but n'est pas de voler le travail de qui que ce soit. Halo est <b>inspiré</b> de Canopy et Boring Notch, mais tout a été écrit de zéro : aucun code n'a été copié, et tout est public sur <a href="https://github.com/rayanmh26/Halo">GitHub</a>. Si tu en as les moyens, n'hésite pas à soutenir aussi les développeurs de ces apps : ce sont eux qui ont eu l'idée en premier.</p>
+    </div>
   </div>
 </section>
 

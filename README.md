@@ -113,6 +113,16 @@ Le script note seulement l'état de chaque session dans `~/.halo/claude/`. Rien 
 - **Réseau** : Halo contacte uniquement LRCLIB (paroles), l'API de recherche iTunes (pochettes manquantes) et la page publique de l'album sur music.apple.com (pochettes animées), en envoyant le titre, l'artiste et l'album du morceau.
 - Journal de diagnostic : `~/Library/Logs/Halo.log`.
 
+## Comment Halo a été fait
+
+Je vais être honnête : **Halo a été codé par une IA** (Claude), et ça ne me dérange pas de le dire.
+
+Au départ, je voulais une app comme **Canopy** sur mon Mac, mais je n'avais pas l'argent pour l'acheter. Alors je me suis dit : pourquoi ne pas utiliser l'abonnement IA que j'ai déjà pour créer l'app moi-même, et la rendre **gratuite pour tout le monde** ?
+
+Je ne suis pas développeur. Mon rôle a été celui d'un chef de projet : dire ce que je voulais, tester, montrer ce qui n'allait pas, demander des changements. Et j'apprends en même temps comment tout ça fonctionne.
+
+Le but n'est pas de voler le travail de qui que ce soit. Halo est **inspiré** de Canopy et Boring Notch, mais tout a été écrit de zéro : aucun code n'a été copié. Si tu en as les moyens, soutiens aussi les développeurs de ces apps : ce sont eux qui ont eu l'idée en premier.
+
 ## Crédits
 
 Inspiré par [Canopy](https://getcanopy.pro) et [Boring Notch](https://github.com/TheBoredTeam/boring.notch). Tout le code de Halo a été écrit de zéro ; il ne contient aucun code de ces projets. La technique d'affichage au-dessus de l'écran de verrouillage vient du projet open source [mininotch](https://github.com/andrefongkc-cyber/mininotch).
@@ -132,3 +142,7 @@ Licence : [MIT](LICENSE).
 **Build:** macOS 26+ and Xcode, then `./build.sh` (or `./build.sh dmg`) and copy `build/Halo.app` to `/Applications`.
 
 **Notes:** it relies on private macOS APIs (SkyLight spaces at level 400 to draw above the lock screen, `SACLockScreenImmediate` to lock), which may break with future macOS updates. Lyrics come from LRCLIB; missing artwork from the iTunes Search API. The Claude Code indicator uses Claude Code hooks (see the JSON above). Inspired by Canopy and Boring Notch, written from scratch. MIT licensed.
+
+### How Halo was made
+
+To be upfront: **Halo was written by an AI** (Claude), and I'm happy to say so. I wanted an app like **Canopy** but couldn't afford it, so I used the AI subscription I already had to build my own, and made it **free for everyone**. I'm not a developer: I acted as the project manager (saying what I wanted, testing, asking for fixes) and I'm learning how it all works along the way. This isn't about taking anyone's work: Halo is *inspired by* Canopy and Boring Notch but written from scratch, with no copied code. If you can, support those developers too.
