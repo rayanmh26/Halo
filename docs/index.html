@@ -6,6 +6,7 @@
 <title>Halo — ton écran verrouillé et ton encoche, en mieux</title>
 <meta name="description" content="Halo est une app Mac gratuite et open source : lecteur Apple Music et Spotify sur l'écran verrouillé, pochettes animées, paroles synchronisées, et une encoche vraiment utile.">
 <link rel="icon" type="image/png" href="assets/favicon.png">
+<link rel="stylesheet" href="demo.css">
 <meta property="og:title" content="Halo pour Mac">
 <meta property="og:description" content="Gratuit et open source : ta musique sur l'écran verrouillé et une encoche utile.">
 <meta property="og:image" content="assets/icon.png">
@@ -144,6 +145,7 @@
   <div class="wrap">
     <a class="brand" href="#"><img src="assets/icon.png" alt="">Halo</a>
     <div class="links">
+      <a href="#">Essayer</a>
       <a href="#fonctions">Fonctions</a>
       <a href="#installer">Installer</a>
       <a href="#histoire">L'histoire</a>
@@ -173,9 +175,21 @@
       <span class="badge">Apple Music et Spotify</span>
       <span class="badge">Mises à jour automatiques</span>
     </div>
-    <div class="shot"><img src="assets/lock-lyrics.jpg" alt="Halo sur l'écran verrouillé, avec la pochette et les paroles synchronisées"></div>
+    <div class="demo-lock" id="demoLock" aria-label="Simulation interactive de Halo sur l'écran verrouillé">
+      <noscript><img src="assets/lock-lyrics.jpg" alt="Halo sur l'écran verrouillé" style="width:100%;display:block"></noscript>
+    </div>
+    <p class="demo-cap">Essaie-le : clique sur la pochette pour l'agrandir, puis sur la bulle 💬 pour les paroles. C'est une simulation, sans son.</p>
   </div>
 </header>
+
+<section id="encoche" style="padding-bottom:20px">
+  <div class="wrap">
+    <h2>Et l'encoche</h2>
+    <p class="sub">Passe la souris sur l'encoche (ou touche-la) pour l'ouvrir. Puis essaie les boutons dessous.</p>
+    <div class="demo-notch" id="demoNotch" aria-label="Simulation interactive de l'encoche de Halo"></div>
+    <div class="demo-btns" id="notchBtns"></div>
+  </div>
+</section>
 
 <section id="fonctions">
   <div class="wrap">
@@ -304,5 +318,6 @@
     })
     .catch(() => {});
 </script>
+<script src="demo.js"></script>
 </body>
 </html>
