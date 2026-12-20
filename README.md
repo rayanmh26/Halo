@@ -9,6 +9,11 @@
   et une encoche (notch) utile : musique, Claude, téléchargements, minuteur, calendrier, AirDrop.
 </p>
 
+<p align="center">
+  <a href="https://github.com/rayanmh26/Halo/releases/latest/download/Halo.dmg"><b>⬇︎ Télécharger Halo pour Mac</b></a>
+  &nbsp;·&nbsp; macOS 26 ou plus récent · puces Apple et Intel
+</p>
+
 <p align="center"><a href="#english">English below</a></p>
 
 ---
@@ -48,12 +53,23 @@ Un panneau en verre (barre des menus ou ⚙ dans l'encoche) pour tout activer ou
 
 ## Installation
 
+### Le plus simple
+
+1. Télécharge **[Halo.dmg](https://github.com/rayanmh26/Halo/releases/latest/download/Halo.dmg)** (dernière version, page [Releases](https://github.com/rayanmh26/Halo/releases)).
+2. Ouvre-le et glisse **Halo** sur le dossier **Applications**.
+3. Lance Halo depuis Applications. macOS affiche *« Impossible de vérifier que Halo ne contient pas de logiciel malveillant »* : clique sur **Terminé**.
+4. Va dans **Réglages Système › Confidentialité et sécurité**, descends jusqu'à *« Halo a été bloqué »* et clique sur **Ouvrir quand même**, puis confirme.
+
+L'étape 4 n'est à faire qu'une fois. Elle vient de ce que Halo n'est pas validé par Apple (il faudrait un compte développeur payant) : le code source est entièrement visible ici, tu peux aussi le compiler toi-même.
+
+### Compiler soi-même
+
 Il faut macOS 26 ou plus récent et Xcode (pour le compilateur Swift).
 
 ```bash
-git clone <adresse-de-ce-dépôt>
+git clone https://github.com/rayanmh26/Halo.git
 cd Halo
-./build.sh
+./build.sh          # ./build.sh dmg crée aussi build/Halo.dmg
 cp -R build/Halo.app /Applications/
 open /Applications/Halo.app
 ```
@@ -102,6 +118,8 @@ Licence : [MIT](LICENSE).
 
 **Halo** is a small macOS app that brings an iPhone-style Apple Music / Spotify player to the Mac **lock screen** (glass card, full-screen artwork with an animated background and Apple Music motion artwork, time-synced lyrics) and turns the **notch** into something useful: now playing, Claude Code activity, ChatGPT activity (experimental), downloads, a timer, upcoming calendar events and a file shelf with AirDrop.
 
-**Build:** macOS 26+ and Xcode, then `./build.sh` and copy `build/Halo.app` to `/Applications`.
+**Install:** download [Halo.dmg](https://github.com/rayanmh26/Halo/releases/latest/download/Halo.dmg) (macOS 26+, Apple silicon and Intel), drag Halo to Applications. The app is not notarized: on first launch, go to System Settings › Privacy & Security and click **Open Anyway**.
+
+**Build:** macOS 26+ and Xcode, then `./build.sh` (or `./build.sh dmg`) and copy `build/Halo.app` to `/Applications`.
 
 **Notes:** it relies on private macOS APIs (SkyLight spaces at level 400 to draw above the lock screen, `SACLockScreenImmediate` to lock), which may break with future macOS updates. Lyrics come from LRCLIB; missing artwork from the iTunes Search API. The Claude Code indicator uses Claude Code hooks (see the JSON above). Inspired by Canopy and Boring Notch, written from scratch. MIT licensed.
