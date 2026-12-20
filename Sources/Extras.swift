@@ -1033,6 +1033,7 @@ struct SettingsView: View {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 14) {
                     header
+                    UpdateCard()
                     nowPlaying
                     lockSection
                     notchSection
@@ -1168,8 +1169,8 @@ struct SettingsView: View {
                     } catch { haloLog("Démarrage auto : \(error)") }
                     launchAtLogin = SMAppService.mainApp.status == .enabled
                 }))
+            VersionRow()
             HStack {
-                Text("Halo 2.0").font(.system(size: 12)).opacity(0.6)
                 Spacer()
                 Button("Quitter Halo") { NSApp.terminate(nil) }.buttonStyle(.glass)
             }

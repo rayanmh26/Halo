@@ -60,6 +60,8 @@ Un panneau en verre (barre des menus ou ⚙ dans l'encoche) pour tout activer ou
 3. Lance Halo depuis Applications. macOS affiche *« Impossible de vérifier que Halo ne contient pas de logiciel malveillant »* : clique sur **Terminé**.
 4. Va dans **Réglages Système › Confidentialité et sécurité**, descends jusqu'à *« Halo a été bloqué »* et clique sur **Ouvrir quand même**, puis confirme.
 
+**Mises à jour** : Halo vérifie tout seul s'il existe une nouvelle version (au démarrage puis toutes les 6 heures). Si oui, le panneau de réglages affiche **Mettre à jour** : un clic, Halo se remplace et redémarre. Tu peux aussi cliquer sur **Rechercher** dans la section Général.
+
 L'étape 4 n'est à faire qu'une fois. Elle vient de ce que Halo n'est pas validé par Apple (il faudrait un compte développeur payant) : le code source est entièrement visible ici, tu peux aussi le compiler toi-même.
 
 ### Compiler soi-même

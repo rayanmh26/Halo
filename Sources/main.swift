@@ -1565,6 +1565,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DebugRender.run(output: CommandLine.arguments[i + 1], mode: CommandLine.arguments[i + 2])
                 return
             }
+            // Tests de la mise à jour : installer un .dmg local, ou vérifier GitHub et installer tout de suite.
+            if let i = CommandLine.arguments.firstIndex(of: "--install-dmg"), i + 1 < CommandLine.arguments.count {
+                Updater.shared.installFromDMG(URL(fileURLWithPath: CommandLine.arguments[i + 1]))
+                return
+            }
+            if CommandLine.arguments.contains("--self-update") {
+                Updater.shared.check(manual: true)
+                Task {
+                    for _ in 0..<40 {
+                        try? await Task.sleep(for: .milliseconds(500))
+                        switch Updater.shared.state {
+                        case .available: Updater.shared.install(); return
+                        case .upToDate, .failed: print("\(Updater.shared.state)"); exit(0)
+                        default: continue
+                        }
+                    }
+                    exit(1)
+                }
+                return
+            }
             if let i = CommandLine.arguments.firstIndex(of: "--motion"), i + 2 < CommandLine.arguments.count {
                 let artist = CommandLine.arguments[i + 1], album = CommandLine.arguments[i + 2]
                 Task {
@@ -1580,6 +1600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             PowerManager.shared.start()
             ClaudeMonitor.shared.start()
             ChatGPTMonitor.shared.start()
+            Updater.shared.start()
             DownloadMonitor.shared.start()
             TimerModel.shared.startTicking()
             CalendarModel.shared.start()
